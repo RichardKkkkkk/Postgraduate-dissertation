@@ -9,6 +9,11 @@
 
 ## 当前主线
 
+2026-10-05 新增完整序列索引的固定正弦 PE：
+`vit_row_major_sinusoidal_1d` 和 `vit_col_major_sinusoidal_1d`。
+实现与小样本 smoke test 已完成，正式五种子实验待运行。完整命令见文末
+“Row/column-major 1D sinusoidal PE”。下文早期模型完成状态保留为历史记录。
+
 当前统一工程主线是：
 
 - 一个训练入口：`train_cifar10_experiment.py`
@@ -801,3 +806,45 @@ then trains only the 75 non-normal-row conditions under
 training it checks all artifacts and writes coordinate-aligned and legacy
 sequence-slot tables separately. Registered coordinate-aligned model names use
 the compact prefix `vit_ca_`; `ca` means coordinate-aligned.
+
+## Row/column-major 1D sinusoidal PE (2026-10-05)
+
+新增两个 `--model` / `--models` 选项，复用原训练入口，无新增训练 CLI 参数：
+
+| Model | Patch order | PE for physical patch (r, c) |
+| --- | --- | --- |
+| `vit_row_major_sinusoidal_1d` | Row-major | `S(r * Nc + c)` |
+| `vit_col_major_sinusoidal_1d` | Column-major | `S(c * Nr + r)` |
+
+这里 `S` 明确指固定正弦函数，base=10000、位置索引从0开始。模型使用现有方形
+patch grid (`Nr = Nc`)。展平后直接按 sequence slot 添加 `S(0)...S(N-1)`，
+不再对 PE 表执行 coordinate-aligned 置换。每个 patch 有不同的 PE 向量。
+CLS 位置项为0。该实现复用原 ViT backbone，CIFAR-10 默认有801,034个可训练参数。
+模型专属固定设置为 unfolding 和 sequence-slot PE，不接受 serpentine 或
+coordinate-aligned 模式。
+
+旧 `vit_row_sinusoidal` / `vit_col_sinusoidal` 继续表示 `S(r)` / `S(c)`，
+即同一行/列共享一个 PE。现有 learnable 模型也保留。导师邮件中的“standard ViT PE”
+仍可能指 learnable table，本分支按用户确认先实现固定正弦版本；汇报时注明该定义，
+不要将它称为原版 ViT 的 learnable PE。
+
+模型默认 `batch_size=128`、`lr=3e-4`、`weight_decay=0.05`，全部 dropout 默认0。
+通用 sweep 的 epochs 默认20、early-stopping patience 默认5，因此正式运行应显式
+使用下面命令中的100和10。其余设置与 CIFAR-10 正式主实验相同。
+
+```powershell
+conda activate vit_research
+python -m unittest discover -s tests -v
+python run_seed_sweep.py --models vit_row_major_sinusoidal_1d vit_col_major_sinusoidal_1d --dataset cifar10 --seeds 42 43 44 45 46 --split-seed 42 --epochs 100 --batch-size 128 --lr 3e-4 --weight-decay 0.05 --val-ratio 0.1 --num-workers 2 --embedding-dropout 0 --attention-dropout 0 --projection-dropout 0 --mlp-dropout 0 --early-stopping-metric val_acc --early-stopping-patience 10 --early-stopping-min-delta 0.001 --lr-plateau-patience 5 --lr-plateau-factor 0.5 --lr-plateau-min-lr 1e-6 --experiment-name cifar10_sequence_sinusoidal_2models_5seeds_lr3e4 --run-prefix seq1d --skip-existing --skip-reports
+```
+
+该命令运行2模型 x 5 seeds，使用完整45,000/5,000/10,000 train/val/test split。
+输出在 `results/cifar10_sequence_sinusoidal_2models_5seeds_lr3e4/`，checkpoint
+在 `checkpoints/` 下同名实验目录。`--skip-existing` 跳过已有 summary 的运行，
+不代表从未完成的 epoch checkpoint 恢复训练。`--skip-reports` 只跳过每个 seed 的
+对比报告，单次运行仍保存曲线和 selected-checkpoint test 指标。
+
+实现检查使用独立目录 `cifar10_sequence_sinusoidal_smoke_20261005`：两个模型、
+CIFAR-10、seed42、1 epoch、64/32/32样本。其指标仅验证流程，不用于性能结论。
+正式结果与已有 core PE 对比时，只汇总 `summary["selected_model"]` 的 test
+accuracy/loss，并按同 seed 计算 paired difference。

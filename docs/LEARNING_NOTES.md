@@ -1130,3 +1130,20 @@ x = patch_tokens + ordered_pos_embed
 coordinate 生成的 PE。当前 encoder 使用 global unmasked self-attention、shared token-wise
 LayerNorm/MLP 和最终 CLS readout，没有 window attention、sequence convolution、邻接运算或
 position-dependent mask。同步置换 patch 与 PE 时，logits 理论上只应有浮点误差。
+
+## 36. 完整序列索引的固定正弦 PE
+
+`ViTSequenceSinusoidal` 复用 `ViTAxisSinusoidal` 的 encoder 和 forward，
+只把 PE 的输入坐标换为 `torch.arange(grid_size * grid_size)`。
+在8x8网格上，旧 row/column 模型传入的是重复的0--7，新模型传入0--63。
+`build_sinusoidal_embedding` 将64个标量索引变为 `[64, 128]` 的正弦/余弦表。
+
+`register_buffer` 保存固定 PE，使其随模型移动设备但不参与梯度优化。
+与旧固定模型一致，`persistent=False` 表示该表不写入 state_dict，重新加载时
+由模型配置确定性重建。加入零 CLS PE 后形状为 `[1, 65, 128]`，与
+`[B, 65, 128]` 的输入相加时，PyTorch 沿 batch 维广播同一张位置表。
+
+Row-major 与 column-major 都按 slot 添加同一张表。区别是 `PatchEmbedding`
+里的 `index_select(1, patch_order)` 改变了哪个 physical patch 进入哪个 slot。
+例如 patch(0,1) 分别得到 S(1) 和 S(8)。不能再次按 patch_order 重排位置表，
+否则会变成此前的 coordinate-aligned 实验。

@@ -31,6 +31,8 @@ def build_sinusoidal_embedding(positions, embed_dim):
 
 def build_axis_positions(grid_size, axis):
     token_positions = torch.arange(grid_size * grid_size)
+    if axis == "sequence":
+        return token_positions
     if axis == "row":
         return token_positions // grid_size
     if axis == "col":
@@ -188,6 +190,28 @@ class ViTRowSinusoidal(ViTAxisSinusoidal):
 class ViTColSinusoidal(ViTAxisSinusoidal):
     def __init__(self, **kwargs):
         super().__init__(axis="col", **kwargs)
+
+
+class ViTSequenceSinusoidal(ViTAxisSinusoidal):
+    """Fixed S(k) per sequence slot, following row- or column-major unfolding.
+
+    Physical patch (r, c) receives S(r * grid_size + c) for normal_row,
+    or S(c * grid_size + r) for normal_col. CLS keeps a zero PE.
+    """
+
+    def __init__(
+        self, unfolding="normal_row", position_assignment="sequence_slot", **kwargs
+    ):
+        if unfolding not in ("normal_row", "normal_col"):
+            raise ValueError("Sequence sinusoidal PE supports normal_row or normal_col")
+        if position_assignment != "sequence_slot":
+            raise ValueError("Sequence sinusoidal PE must be assigned by sequence_slot")
+        super().__init__(
+            axis="sequence",
+            unfolding=unfolding,
+            position_assignment=position_assignment,
+            **kwargs,
+        )
 
 
 class ViTRadialSinusoidal(nn.Module):

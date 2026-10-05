@@ -1242,6 +1242,38 @@ Initial interpretation:
 - Full-page rendering was attempted but remains unavailable because
   LibreOffice/`soffice` is not installed. No final pagination claim is made.
 
+## 2026-10-05 Row/column-major full-index sinusoidal PE
+
+- Fetched origin and ran `git pull --ff-only origin main`: already up to date
+  at `6b06c9a`. Preserved existing dissertation, log and untracked artifact edits.
+- README's opening model-status list is historical and differs from the later
+  completed experiment record. Added a dated status note and new branch usage
+  instead of treating that list as the current experiment inventory.
+- Added `ViTSequenceSinusoidal` with `S(k)` for all patch slots and zero CLS PE.
+  Registered `vit_row_major_sinusoidal_1d` and `vit_col_major_sinusoidal_1d`.
+  The implementation choice is fixed sinusoidal PE, not a learned position table.
+  PE type should be explicit in the supervisor reply because "standard ViT PE"
+  remains ambiguous in the emails.
+- Reused the original backbone and training runner. Old single-axis PE,
+  coordinate-aligned variants and raw experiment results retain their behaviour.
+- Added distinct plot labels/styles and documented the exact 10-run CIFAR-10
+  command, matching the formal lr3e-4 protocol and zero dropout.
+- All 16 unittest cases pass in `vit_research`; `python -m models.vit` passes.
+  Tests verify actual encoder-input patch/PE pairs for both orders, 64 unique
+  vectors, identical initial backbone weights, 801,034 CIFAR-10 parameters,
+  CIFAR-100 classifier support, finite gradients and state_dict reconstruction.
+- Both new models completed a one-epoch CUDA smoke run on CIFAR-10, seed 42,
+  with 64/32/32 train/val/test examples. The purpose is pipeline verification only.
+  Artifacts are isolated in `cifar10_sequence_sinusoidal_smoke_20261005`.
+- User approved committing/pushing this implementation and running both fixed
+  sinusoidal models with seeds 42--46. Audited all 160 saved formal CIFAR-10
+  configs: epochs, optimiser settings, split, scheduler, early stopping,
+  subsets, workers and all dropout rates match the README launch command.
+- The formal sweep is configured for
+  `cifar10_sequence_sinusoidal_2models_5seeds_lr3e4`, prefix `seq1d`.
+  Launch logs are under `results/logs/sequence_sinusoidal_20261005.*.log`.
+  Completion must be verified from all ten selected-checkpoint summaries.
+
 ## 2026-08-13 Full dissertation audit and evidence check
 
 ### Completed

@@ -530,3 +530,25 @@ the same-weight audit establishes near-equivalence. Such differences would
 instead reflect finite optimisation stochasticity. Conversely, forward
 equivalence does not imply that independently trained runs must have identical
 selected-test metrics.
+
+## 2026-10-05 Full-index row/column-major PE comparison
+
+The supervisor clarified that the intended row/column comparison assigns a
+distinct PE to every patch and changes the flattening order. The old `S(r)` and
+`S(c)` models instead discard one coordinate. Preserve them as single-axis
+references. Following the user's implementation decision, the new branch uses
+fixed sinusoidal `S(k)`, with `k = r*Nc+c` or `k = c*Nr+r`. The phrase "standard
+ViT PE" in the emails does not itself settle fixed versus learned PE. State the
+fixed-sinusoidal choice explicitly when reporting to the supervisors.
+
+First stage: two new models on full-data CIFAR-10, seeds42--46 (10 runs), using
+the formal lr3e-4 protocol, zero dropout, split_seed42 and selected-checkpoint-only
+test. Formal commands are in README. Implementation and tiny smoke tests are
+complete; full-data training has not been started. Do not substitute the old
+learnable row/column results for these fixed-PE runs.
+
+Compare the new models with each other, with the corresponding single-axis
+references, and with the existing core PE methods. Report test accuracy/loss,
+five-seed 95% t intervals, and paired differences. Validation curves describe
+training behaviour only. Extending the new branches to fusion, low-data or
+CIFAR-100 is a later experimental decision.

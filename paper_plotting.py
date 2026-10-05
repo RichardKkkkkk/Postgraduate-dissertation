@@ -31,6 +31,8 @@ SPLIT_STYLES = {
 }
 
 MODEL_LABELS = {
+    "vit_row_major_sinusoidal_1d": "Row-major 1D sinusoidal PE",
+    "vit_col_major_sinusoidal_1d": "Column-major 1D sinusoidal PE",
     "vit_baseline": "No PE",
     "vit_learnable_position": "Learnable PE",
     "vit_row_sinusoidal": "Row-wise PE",
@@ -55,6 +57,8 @@ MODEL_LABELS = {
 }
 
 MODEL_COLORS = {
+    "vit_row_major_sinusoidal_1d": "#007F85",
+    "vit_col_major_sinusoidal_1d": "#AA4499",
     "vit_baseline": "#4b5563",
     "vit_learnable_position": "#0072B2",
     "vit_row_sinusoidal": "#E69F00",
@@ -91,6 +95,8 @@ FALLBACK_COLORS = (
 
 LINE_STYLES = ("-", "--", "-.", ":")
 MODEL_LINESTYLES = {
+    "vit_row_major_sinusoidal_1d": "-",
+    "vit_col_major_sinusoidal_1d": "--",
     "vit_baseline": "-",
     "vit_learnable_position": "-",
     "vit_row_sinusoidal": "--",
@@ -108,6 +114,8 @@ MODEL_LINESTYLES = {
 }
 MARKERS = ("o", "s", "^", "D", "v", "P", "X", "<")
 MODEL_MARKERS = {
+    "vit_row_major_sinusoidal_1d": "o",
+    "vit_col_major_sinusoidal_1d": "s",
     "vit_baseline": "o",
     "vit_learnable_position": "s",
     "vit_row_sinusoidal": "^",

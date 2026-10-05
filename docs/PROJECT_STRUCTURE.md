@@ -47,6 +47,10 @@
 - `vit_axis_sinusoidal.py`
   row-wise / column-wise / radial / additive / multiplicative / squared multiplicative、
   hybrid PE、row/column latent fusion 等 sinusoidal 变体。
+  另含 `ViTSequenceSinusoidal`：完整序列索引的固定1D正弦 PE，注册为
+  `vit_row_major_sinusoidal_1d` 和 `vit_col_major_sinusoidal_1d`。
+  `tests/test_sequence_sinusoidal.py` 验证实际 encoder 输入中的 patch/PE 对应、
+  64种 PE、旧模型行为、梯度和 checkpoint 重建。
 - `unfolding.py`
   patch flatten / unfolding 顺序工具，支持 normal row、normal column、proper row、proper column。
 - `vit_rope.py`

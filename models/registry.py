@@ -38,6 +38,7 @@ from .vit_axis_sinusoidal import (
     ViTRowColMeanFusion,
     ViTRowColMeanMLPFusion,
     ViTRowSinusoidal,
+    ViTSequenceSinusoidal,
     ViTSquaredMultiplicativeSinusoidal,
     ViTSquaredMultiplicativeSinusoidalShifted,
 )
@@ -890,6 +891,29 @@ register_experiment(
         extra_summary_fields={"position_encoding": "multiplicative_sinusoidal_shifted"},
     )
 )
+
+for order_name, unfolding_name in (("row", "normal_row"), ("col", "normal_col")):
+    register_experiment(
+        ExperimentSpec(
+            model_name=f"vit_{order_name}_major_sinusoidal_1d",
+            architecture="vit",
+            variant=f"{order_name}_major_sinusoidal_1d",
+            plot_title_prefix=f"ViT {'Row' if order_name == 'row' else 'Column'}-major 1D Sinusoidal",
+            defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
+            build_model=make_unfolding_model_builder(ViTSequenceSinusoidal, unfolding_name),
+            build_dataloaders=build_vit_family_dataloaders,
+            extra_summary_fields={
+                "position_encoding": "sinusoidal_1d",
+                "unfolding": unfolding_name,
+                "position_assignment": "sequence_slot",
+                "positional_parameters_trainable": False,
+                "position_index_base": 0,
+                "sinusoidal_base": 10000.0,
+                "cls_position_encoding": "zero",
+            },
+        )
+    )
+
 
 for unfolding_name, unfolding_display_name in UNFOLDING_DISPLAY_NAMES.items():
     for model_suffix, model_info in UNFOLDING_MODEL_CLASSES.items():
