@@ -58,17 +58,16 @@ def setup_plot_style():
     setup_paper_plot_style()
 
 
-def _compute_single_label_accuracy(predictions, targets):
-    return (predictions == targets).sum().item() / max(1, targets.numel())
-
-
-def _compute_multilabel_accuracy(predictions, targets):
-    return (predictions == targets).sum().item() / max(1, targets.numel())
+def _predict(logits, task_type, threshold):
+    if task_type == "multilabel":
+        return torch.sigmoid(logits) >= threshold
+    return logits.argmax(dim=1)
 
 
 def train_one_epoch(model, loader, criterion, optimizer, device, task_type="single_label", threshold=0.5):
     model.train()
     total_loss = 0.0
+    samples_seen = 0
     total_acc_numerator = 0.0
     total_acc_denominator = 0
 
@@ -87,87 +86,36 @@ def train_one_epoch(model, loader, criterion, optimizer, device, task_type="sing
         optimizer.step()
 
         batch_size = labels.size(0)
+        samples_seen += batch_size
         total_loss += loss.item() * batch_size
-        if task_type == "multilabel":
-            probabilities = torch.sigmoid(logits)
-            predictions = (probabilities >= threshold).to(dtype=labels.dtype)
-            total_acc_numerator += (predictions == labels).sum().item()
-            total_acc_denominator += labels.numel()
-        else:
-            predictions = logits.argmax(dim=1)
-            total_acc_numerator += (predictions == labels).sum().item()
-            total_acc_denominator += batch_size
+        predictions = _predict(logits, task_type, threshold)
+        total_acc_numerator += (predictions == labels).sum().item()
+        total_acc_denominator += labels.numel()
 
+    if not samples_seen:
+        raise ValueError("Cannot train with an empty loader")
     return {
-        "loss": total_loss / max(1, len(loader.dataset)),
-        "acc": total_acc_numerator / max(1, total_acc_denominator),
+        "loss": total_loss / samples_seen,
+        "acc": total_acc_numerator / total_acc_denominator,
     }
 
 
-@torch.no_grad()
 def evaluate(model, loader, criterion, device, task_type="single_label", threshold=0.5):
-    model.eval()
-    total_loss = 0.0
-    all_predictions = []
-    all_targets = []
-    total_acc_numerator = 0.0
-    total_acc_denominator = 0
-    num_classes = None
-
-    for images, labels in loader:
-        images = images.to(device)
-        if task_type == "multilabel":
-            labels = labels.to(device=device, dtype=torch.float32)
-        else:
-            labels = labels.to(device)
-
-        logits = model(images)
-        loss = criterion(logits, labels)
-
-        batch_size = labels.size(0)
-        total_loss += loss.item() * batch_size
-        if task_type == "multilabel":
-            probabilities = torch.sigmoid(logits)
-            predictions = (probabilities >= threshold).to(dtype=labels.dtype)
-            total_acc_numerator += (predictions == labels).sum().item()
-            total_acc_denominator += labels.numel()
-        else:
-            if num_classes is None:
-                num_classes = logits.shape[1]
-            predictions = logits.argmax(dim=1)
-            total_acc_numerator += (predictions == labels).sum().item()
-            total_acc_denominator += batch_size
-
-        all_predictions.append(predictions.cpu())
-        all_targets.append(labels.cpu())
-
-    predictions = torch.cat(all_predictions)
-    targets = torch.cat(all_targets)
-
-    if task_type == "multilabel":
-        metrics = compute_multilabel_metrics(targets=targets, predictions=predictions)
-    else:
-        confusion_matrix = compute_confusion_matrix(
-            targets=targets.tolist(),
-            predictions=predictions.tolist(),
-            num_classes=num_classes,
-        )
-        metrics = compute_classification_metrics(confusion_matrix)
-
-    metrics.update(
-        {
-            "loss": total_loss / max(1, len(loader.dataset)),
-            "acc": total_acc_numerator / max(1, total_acc_denominator),
-        }
-    )
+    metrics = evaluate_with_details(model, loader, criterion, device, task_type=task_type, threshold=threshold)
+    metrics.pop("confusion_matrix")
     return metrics
 
 
 def compute_confusion_matrix(targets, predictions, num_classes):
-    matrix = torch.zeros((num_classes, num_classes), dtype=torch.int64)
-    for target, prediction in zip(targets, predictions):
-        matrix[target, prediction] += 1
-    return matrix
+    # Flat index encodes (true class, predicted class); retain absent classes.
+    targets = torch.as_tensor(targets, dtype=torch.long)
+    predictions = torch.as_tensor(predictions, dtype=torch.long)
+    if targets.ndim != 1 or targets.shape != predictions.shape:
+        raise ValueError("Expected equally sized 1D targets and predictions")
+    if ((targets < 0) | (targets >= num_classes) | (predictions < 0) | (predictions >= num_classes)).any():
+        raise ValueError("Class index outside the configured range")
+    counts = torch.bincount(targets * num_classes + predictions, minlength=num_classes ** 2)
+    return counts.reshape(num_classes, num_classes)
 
 
 def compute_classification_metrics(confusion_matrix):
@@ -243,64 +191,36 @@ def compute_multilabel_metrics(targets, predictions):
 
 
 @torch.no_grad()
-def evaluate_with_details(model, loader, criterion, device, num_classes, task_type="single_label", threshold=0.5):
+def evaluate_with_details(model, loader, criterion, device, num_classes=None, task_type="single_label", threshold=0.5):
     model.eval()
     total_loss = 0.0
     all_predictions = []
     all_targets = []
-    total_acc_numerator = 0.0
-    total_acc_denominator = 0
 
     for images, labels in loader:
         images = images.to(device)
-        if task_type == "multilabel":
-            labels = labels.to(device=device, dtype=torch.float32)
-        else:
-            labels = labels.to(device)
-
+        labels = labels.to(device=device, dtype=torch.float32 if task_type == "multilabel" else labels.dtype)
         logits = model(images)
-        loss = criterion(logits, labels)
-        if task_type == "multilabel":
-            probabilities = torch.sigmoid(logits)
-            predictions = (probabilities >= threshold).to(dtype=labels.dtype)
-            total_acc_numerator += (predictions == labels).sum().item()
-            total_acc_denominator += labels.numel()
-        else:
-            predictions = logits.argmax(dim=1)
-            total_acc_numerator += (predictions == labels).sum().item()
-            total_acc_denominator += labels.size(0)
-
-        batch_size = labels.size(0)
-        total_loss += loss.item() * batch_size
-
-        all_predictions.append(predictions.cpu())
+        if num_classes is None:
+            num_classes = logits.shape[1]
+        total_loss += criterion(logits, labels).item() * labels.size(0)
+        all_predictions.append(_predict(logits, task_type, threshold).cpu())
         all_targets.append(labels.cpu())
 
+    if not all_targets:
+        raise ValueError("Cannot evaluate an empty loader")
     predictions = torch.cat(all_predictions)
     targets = torch.cat(all_targets)
     if task_type == "multilabel":
         metrics = compute_multilabel_metrics(targets=targets, predictions=predictions)
-        metrics.update(
-            {
-                "loss": total_loss / max(1, len(loader.dataset)),
-                "acc": total_acc_numerator / max(1, total_acc_denominator),
-                "confusion_matrix": None,
-            }
-        )
+        metrics["confusion_matrix"] = None
     else:
-        confusion_matrix = compute_confusion_matrix(
-            targets=targets.tolist(),
-            predictions=predictions.tolist(),
-            num_classes=num_classes,
-        )
-        metrics = compute_classification_metrics(confusion_matrix)
-        metrics.update(
-            {
-                "loss": total_loss / max(1, len(loader.dataset)),
-                "acc": total_acc_numerator / max(1, total_acc_denominator),
-                "confusion_matrix": confusion_matrix.tolist(),
-            }
-        )
+        matrix = compute_confusion_matrix(targets, predictions, num_classes)
+        metrics = compute_classification_metrics(matrix)
+        metrics["confusion_matrix"] = matrix.tolist()
+
+    metrics["loss"] = total_loss / targets.size(0)
+    metrics["acc"] = (predictions == targets).sum().item() / targets.numel()
     return metrics
 
 
@@ -553,11 +473,21 @@ def save_config_json(args, model_config, train_size, val_size, test_size, device
 
 def save_summary_json(args, history, path, early_stopping_info, selected_model_metrics):
     path.parent.mkdir(parents=True, exist_ok=True)
-    best_val_key = "val_macro_f1" if "val_macro_f1" in history[0] else "val_acc"
-    best_val_epoch = max(history, key=lambda row: row[best_val_key])
+    selected_epoch = selected_model_metrics["epoch"]
+    if selected_epoch != early_stopping_info["best_epoch"]:
+        raise ValueError("Selected checkpoint epoch disagrees with early stopping")
+    # Never infer selection from raw peaks: min_delta and the monitor matter.
+    peaks = {
+        key: max(history, key=lambda row: row[key])["epoch"]
+        for key in ("val_acc", "val_macro_f1")
+        if key in history[0]
+    }
     summary = {
-        "best_val_epoch": best_val_epoch["epoch"],
-        "best_val_acc": best_val_epoch["val_acc"],
+        "summary_version": 2,
+        "best_val_epoch": selected_epoch,
+        "best_val_acc": selected_model_metrics["val_acc"],
+        "peak_val_acc_epoch": peaks["val_acc"],
+        "peak_val_f1_epoch": peaks.get("val_macro_f1"),
         "final_epoch": history[-1],
         "selected_model": selected_model_metrics,
         "early_stopping": early_stopping_info,

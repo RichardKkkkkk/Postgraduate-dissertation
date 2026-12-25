@@ -17,12 +17,13 @@
 - `analyze_per_class_report.py`
   读取 per-class 指标，生成按类别的对比分析。
 - `run_seed_sweep.py`
-  多个 seed 的批量运行入口。
+  多个 seed 的批量运行入口。命令生成和安全续跑共用解析后的训练选项。
 - `summarize_seed_sweep.py`
   多 seed 结果聚合与汇总。
 - `result_paths.py`
   统一管理训练结果、图、报告、checkpoint 的路径规则；对比报告未指定 experiment 时，
-  可以按唯一 run name 跨 experiment 查找结果。
+  可以按唯一 run name 跨 experiment 查找结果。显式指定时只读该目录。
+  批量训练与汇总共用这里的 run 命名规则。
 - `refresh_single_run_figures.py`
   从已有 metrics / summary 重新生成单次实验图。
 - `paper_plotting.py`
