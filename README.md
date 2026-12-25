@@ -411,6 +411,20 @@ python generate_comparison_report.py --run baseline_cadb_elements_seed42="ViT Ba
 
 如果不显式传 `--experiment-name`，系统默认使用 `dataset` 名称作为实验目录。
 
+**结果字段与安全续跑**
+
+- `selected_model.epoch` 和 `selected_model.val_acc` 是选中权重的轮次和验证准确率。
+  `final_epoch.epoch` 是停止轮次。新 summary（`summary_version: 2`）的
+  `best_val_epoch` / `best_val_acc` 为选中值的兼容别名；原始峰值轮次单独记录为
+  `peak_val_acc_epoch` / `peak_val_f1_epoch`。旧 JSON 不修改；旧版顶层字段可能取自
+  F1 峰值，重新运行 `summarize_seed_sweep.py` 直接读取选中值，CSV 列名保持兼容。
+- `run_seed_sweep.py --skip-existing` 默认关闭。开启后只检查目标实验及模型目录，
+  核对训练参数、测试协议、summary、config 与历史记录，并检查 checkpoint 文件存在且非空。
+  旧协议、配置冲突或残缺文件会报错；请检查原目录或换新的 `--experiment-name`，
+  不要通过关掉检查覆盖现有结果。此选项不加载权重，也不验证原始数据内容。
+- 报告指定 `--experiment-name` 时不再回退到全局同名文件。读取早期未分实验目录的
+  结果时，省略该参数并确保 run 名称唯一。
+
 单标签任务还会额外保存 confusion matrix。
 
 核心实验原则：
@@ -840,7 +854,7 @@ python run_seed_sweep.py --models vit_row_major_sinusoidal_1d vit_col_major_sinu
 
 该命令运行2模型 x 5 seeds，使用完整45,000/5,000/10,000 train/val/test split。
 输出在 `results/cifar10_sequence_sinusoidal_2models_5seeds_lr3e4/`，checkpoint
-在 `checkpoints/` 下同名实验目录。`--skip-existing` 跳过已有 summary 的运行，
+在 `checkpoints/` 下同名实验目录。`--skip-existing` 只跳过通过一致性检查的运行，
 不代表从未完成的 epoch checkpoint 恢复训练。`--skip-reports` 只跳过每个 seed 的
 对比报告，单次运行仍保存曲线和 selected-checkpoint test 指标。
 

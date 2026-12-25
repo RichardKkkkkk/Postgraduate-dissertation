@@ -6,6 +6,18 @@
 - 当前知道了什么
 - 下一步该做什么
 
+## 2026-12-25 Checkpoint selection and sweep safeguards
+
+- Legacy summary headers could describe a macro-F1 peak instead of the selected
+  checkpoint. New summaries separate peaks from selection; seed reports read
+  selected validation accuracy even for old files. No old results were edited.
+- Shared the evaluation path, vectorised the single-label confusion matrix and
+  scoped resume checks to matching, complete runs. Explicit report lookups
+  no longer fall back to an unrelated experiment.
+- Smoke: synthetic_orientation, vit_learnable_position, seed 42, two epochs,
+  24/16/16 samples, val_loss selection. Epoch 1 was restored, the second
+  invocation reused it and the macro-F1-only seed summary completed.
+
 ## 2026-06-30 项目收束
 
 ### 已完成
