@@ -195,17 +195,14 @@ PE_2i+1 = cos(radial_position / scale_i)
 - 再做逐元素平方
 - 用来测试“错开频率 + 更强耦合强度”是否比普通 shifted multiplicative 更好
 
-## 7. `registry.py` 的角色
+## 7. 训练入口如何找到模型和数据
 
-`models/registry.py` 可以理解成项目的“接线板”。
+`EXPERIMENT_REGISTRY[args.model]` 返回实验描述。其 build_model(args) 创建模型和配置，build_dataloaders(args) 返回 train、validation、test 三个 loader。
+模型名不决定数据集；数据加载分发在 `datasets/registry.py`，共享参数在 `experiment_options.py`。
 
-它负责：
-
-- 注册模型名
-- 选择 dataloader
-- 提供默认超参数
-
-如果以后要加新模型，通常都要先改这里。
+固定 PE 的共同入口是 `_FixedSinusoidalViT`。以 8×8 网格、128 维为例：
+`_patch_positions` 返回 [64,128]；公共层加入零 CLS 位置，得到 [1,65,128]，与 [B,65,128] 的 tokens 广播相加。
+子类不重复创建 blocks，也不能再给表格额外加一行 CLS。固定表不是 checkpoint 中的训练参数，恢复时必须使用原模型 ID 和配置。
 
 ## 8. Patch unfolding / flatten 方式
 
@@ -1156,3 +1153,63 @@ Row-major 与 column-major 都按 slot 添加同一张表。区别是 `PatchEmbe
 里的 `index_select(1, patch_order)` 改变了哪个 physical patch 进入哪个 slot。
 例如 patch(0,1) 分别得到 S(1) 和 S(8)。不能再次按 patch_order 重排位置表，
 否则会变成此前的 coordinate-aligned 实验。
+
+## 37. SVHN 为什么不能直接复制 CIFAR augmentation
+
+SVHN 和 CIFAR 都是32×32 RGB，因此模型输入都是 `[B, 3, 32, 32]`，4×4 patch
+仍生成8×8=64个 patch tokens。但是水平翻转对两者的语义不同：CIFAR 物体通常仍
+保留类别，而镜像数字可能不再是有效的同类样本。因此 SVHN 训练只使用带 padding 的
+随机裁剪，不使用 `RandomHorizontalFlip`。这属于 dataset-appropriate preprocessing，
+不会影响同一 SVHN 数据集内四个 PE 模型的公平性。
+
+Torchvision 的 SVHN 提供 `train`、`test` 和 `extra`。本实验只使用 `train`，通过
+`split_seed=42` 产生固定 train/validation indices；所有 training seeds 共享这些
+indices。`test` 作为最终 holdout，`extra` 被排除，以免改变训练数据规模和研究问题。
+不同 training seeds 仍会改变初始化、随机裁剪和 batch order。
+
+Torchvision 的 SVHN 类没有 CIFAR 风格的 `classes` 字段，所以项目通过
+`SVHNWithClasses.classes = ("0", ..., "9")` 补充类别名。这样共享评估代码能生成
+10×10 confusion matrix，而不会把 dataset length 误认为类别数。
+## 2026-10-25 Fusion ablation: encoder coordinates and prediction head
+
+The old row/column fusion encoders both store patches in `normal_row` order.
+Their positional vectors are `S(r)` and `S(c)`: patches sharing a row or column
+receive the same axis-specific vector. In the new full-index variant, the row
+branch assigns `S(r*Nc+c)` and the column branch assigns `S(c*Nr+r)` by using
+row-major and column-major patch order with a sequence-slot sinusoidal table.
+This changes the physical patch-to-PE mapping as well as the token order.
+
+For a batch of size `B` and compact embedding dimension 128, each encoder's
+`forward_features(x)` returns a CLS representation with shape `(B, 128)`.
+`torch.cat((row_latent, col_latent), dim=1)` joins features rather than samples,
+producing `(B, 256)`. The direct variant applies `nn.Linear(256, num_classes)`
+to that tensor. Its `nn.Identity()` fusion module adds no trainable parameters.
+The MLP variant retains the old `LayerNorm → Linear(256, 512) → GELU →
+Linear(512, 128)` projection before a `Linear(128, num_classes)` head.
+
+Both branches are called in the same `forward` pass; a single classification
+loss backpropagates through the prediction head and both encoder paths. Tests
+check nonzero gradients on both patch projections, the expected patch orders
+and PE vectors, and parameter-count matching within each head type. The three
+new variants also passed one-epoch CIFAR-10 smoke runs on tiny subsets; those
+test scores are pipeline checks, not comparative evidence.
+
+## Five-seed epoch curves versus final test comparisons
+
+For an epoch-based comparison, aggregate only validation values that exist
+for all five seeds of a given model. If early stopping ends the five runs at
+different times, the plotted curve stops at the last common epoch; otherwise
+the apparent late-epoch mean would silently use fewer runs. At each plotted
+epoch, the 95% t interval is `mean ± 2.776445 × sample_SD / sqrt(5)`.
+This band describes variation over the five complete runs, not variation
+between independently sampled dataset splits when the split seed is fixed.
+Final test accuracy and loss belong in a separate selected-checkpoint table:
+the test set is evaluated once per run after validation chooses the checkpoint.
+# External PE loader note (2026-11-25)
+
+Dataset preparation keeps train/validation/test membership fixed before
+training seed is applied. Each loader emits RGB tensors `(B, 3, 64, 64)` and
+integer labels `(B,)`; 8-pixel patches yield 64 patch tokens plus CLS. PCam
+streams images through worker-local HDF5 file handles instead of pickling an
+open handle or loading the full corpus into RAM. `__getstate__` resets the
+handle on Windows worker spawn, and the first access reopens it in that worker.

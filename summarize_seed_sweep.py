@@ -13,7 +13,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from models.registry import EXPERIMENT_REGISTRY
+from models.registry import DATASET_DISPLAY_NAMES, DEFAULT_MODELS, EXPERIMENT_REGISTRY
 from paper_plotting import (
     PAPER_FIGSIZE,
     finish_epoch_axis,
@@ -28,7 +28,6 @@ from paper_plotting import (
 from result_paths import build_report_artifact_dirs, build_run_name, resolve_run_artifact_paths
 
 
-DEFAULT_MODELS = ["vit_baseline", "vit_learnable_position", "vit_rope"]
 DEFAULT_METRICS = ["best_val_acc", "test_acc", "macro_f1"]
 CURVE_METRICS = [
     "train_loss",
@@ -57,18 +56,6 @@ SUMMARY_METRIC_EXTRACTORS = {
     "test_acc": lambda summary: float(summary["selected_model"]["test_acc"]),
     "macro_f1": lambda summary: float(summary["selected_model"]["test_macro_f1"]),
     "best_epoch": lambda summary: int(summary["selected_model"]["epoch"]),
-}
-
-DATASET_DISPLAY_NAMES = {
-    "cifar10": "CIFAR-10",
-    "cadb_elements": "CADB Elements",
-    "cadb_orientation": "CADB Orientation",
-    "cadb_scene": "CADB Scene",
-    "synthetic_orientation": "Synthetic Orientation",
-    "synthetic_orientation_clean": "Synthetic Orientation Clean",
-    "synthetic_orientation_hard": "Synthetic Orientation Hard",
-    "synthetic_row_code": "Synthetic Row Code",
-    "synthetic_col_code": "Synthetic Column Code",
 }
 
 

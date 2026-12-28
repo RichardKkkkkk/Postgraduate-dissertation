@@ -424,6 +424,11 @@ def save_config_json(args, model_config, train_size, val_size, test_size, device
             "test_size": test_size,
             "data_dir": str(args.data_dir),
             "image_size": dataset_image_size,
+            **({
+                "split_protocol": args.dataset_split_protocol,
+                "split_fingerprint": args.dataset_split_fingerprint,
+                "preprocessing": args.dataset_preprocessing,
+            } if hasattr(args, "dataset_split_protocol") else {}),
         },
         "training": {
             "epochs": args.epochs,

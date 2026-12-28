@@ -6,12 +6,10 @@ import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
 
-from models.registry import EXPERIMENT_REGISTRY, SUPPORTED_DATASETS
+from experiment_options import TRAIN_OPTIONS, add_training_options
+from models.registry import DEFAULT_MODELS, EXPERIMENT_REGISTRY
 from paper_plotting import get_model_label
 from result_paths import build_run_artifact_paths, build_run_name
-
-
-DEFAULT_MODELS = ["vit_baseline", "vit_learnable_position", "vit_rope"]
 
 
 def parse_args():
@@ -44,38 +42,7 @@ def parse_args():
         required=True,
         help="Seeds to sweep, for example: --seeds 42 43 44",
     )
-    parser.add_argument(
-        "--split-seed",
-        type=int,
-        default=None,
-        help="Optional fixed CIFAR-10 train/validation split seed shared by every training seed.",
-    )
-    parser.add_argument("--data-dir", type=Path, default=Path("data"))
-    parser.add_argument("--dataset", choices=SUPPORTED_DATASETS, default="cifar10")
-    parser.add_argument("--results-dir", type=Path, default=Path("results"))
-    parser.add_argument("--checkpoint-dir", type=Path, default=Path("checkpoints"))
-    parser.add_argument("--experiment-name", type=str, default=None)
-    parser.add_argument("--epochs", type=int, default=20)
-    parser.add_argument("--batch-size", type=int, default=None)
-    parser.add_argument("--lr", type=float, default=None)
-    parser.add_argument("--weight-decay", type=float, default=None)
-    parser.add_argument("--train-subset", type=int, default=None)
-    parser.add_argument("--val-subset", type=int, default=None)
-    parser.add_argument("--test-subset", type=int, default=None)
-    parser.add_argument("--val-ratio", type=float, default=0.1)
-    parser.add_argument("--num-workers", type=int, default=2)
-    parser.add_argument("--image-size", type=int, default=None)
-    parser.add_argument("--embedding-dropout", type=float, default=0.0)
-    parser.add_argument("--attention-dropout", type=float, default=0.0)
-    parser.add_argument("--projection-dropout", type=float, default=0.0)
-    parser.add_argument("--mlp-dropout", type=float, default=0.0)
-    parser.add_argument("--rope-base", type=float, default=10000.0)
-    parser.add_argument("--early-stopping-patience", type=int, default=5)
-    parser.add_argument("--early-stopping-min-delta", type=float, default=0.001)
-    parser.add_argument("--early-stopping-metric", type=str, default="val_acc")
-    parser.add_argument("--lr-plateau-patience", type=int, default=5)
-    parser.add_argument("--lr-plateau-factor", type=float, default=0.5)
-    parser.add_argument("--lr-plateau-min-lr", type=float, default=1e-6)
+    add_training_options(parser, sweep=True)
     parser.add_argument(
         "--run-prefix",
         type=str,
@@ -112,20 +79,10 @@ def build_report_name(seed: int, report_prefix: str, run_prefix: str | None):
     return f"{report_prefix}_seed{seed}"
 
 
-# These are the same options we forward to the trainer and check on resume.
-TRAIN_FIELDS = (
-    "dataset", "epochs", "batch_size", "lr", "weight_decay", "split_seed",
-    "train_subset", "val_subset", "test_subset", "val_ratio", "num_workers",
-    "image_size", "embedding_dropout", "attention_dropout", "projection_dropout",
-    "mlp_dropout", "rope_base", "early_stopping_patience", "early_stopping_min_delta",
-    "early_stopping_metric", "lr_plateau_patience", "lr_plateau_factor", "lr_plateau_min_lr",
-)
-
-
 def train_options(args, model_name, seed):
     defaults = EXPERIMENT_REGISTRY[model_name].defaults
-    options = {key: getattr(args, key) for key in TRAIN_FIELDS}
-    for key in ("batch_size", "lr", "weight_decay"):
+    options = {key: getattr(args, key) for key in TRAIN_OPTIONS}
+    for key in defaults:
         if options[key] is None:
             options[key] = defaults[key]
     return dict(

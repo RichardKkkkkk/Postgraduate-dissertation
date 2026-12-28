@@ -1,13 +1,32 @@
 # 项目结构
 
-最近对齐：2026-07-29
+## 先看调用关系
 
-这个文档只回答一件事：
+```text
+run_seed_sweep.py  →  train_cifar10_experiment.py  ←  单次命令
+      └── 两者共用 experiment_options.py
+                         ├─ models/registry.py    → 模型类、模型默认值与报告字段
+                         ├─ datasets/registry.py  → 各数据集 *_data.py 的加载函数
+                         ├─ experiment_utils.py   → 训练、选模与最终评估
+                         └─ result_paths.py       → results/ 与 checkpoints/ 同名配对
+summarize_seed_sweep.py / generate_*  →  已有实验的汇总与报告
+index_experiments.py                  →  本机文件索引（不加载权重）
+```
 
-当前仓库里，每个目录和关键文件分别负责什么。
+### 如何添加一个变体
+
+1. 若只改训练参数，使用不同 experiment 名，不注册模型。若只改组合或数据量，使用 sweep。
+2. 新固定 PE 在 `models/vit_axis_sinusoidal.py` 复用 `_FixedSinusoidalViT`，实现 `_patch_positions(grid_size, embed_dim)`，只返回 [N,D] 的 patch 表。共享层处理 CLS、unfolding 和前向。
+3. 在 `models/registry.py` 调用 `_vit(...)`。构造器参数写到 config，额外描述字段放 metadata。仅在需要成组对照时扩展 `_unfoldings`。原模型 ID 不因展示名变化而改名。
+4. 报告标签和颜色维护在 `paper_plotting.py`；正式实验的模型列表由具体实验脚本来选，不要把每个新变体都加进旧论文方案。
+5. 新数据集优先复用所属家族的加载参数，在 `datasets/registry.py` 配置元数据及分发。外部基准元数据、切分和预处理由 `datasets/external_pe_data.py` 提供。
+6. 单次和批量都需要的新通用参数只在 `experiment_options.TRAIN_OPTIONS` 声明，sweep 会转发并用于复用检查。尚未进入历史 summary 的新参数要明确旧记录兼容策略。
 
 ## 根目录
 
+- `tools/monitor_sequence_sinusoidal.py`
+  Windows 后台监控完整索引正弦 PE 的10个正式运行，每60秒核查日志、配置和
+  selected-checkpoint结果，完成后输出95% CI汇总到该实验的 `reports/monitor/`。
 - `train_cifar10_experiment.py`
   统一训练入口。
 - `experiment_utils.py`
@@ -40,7 +59,7 @@
 ## `models/`
 
 - `registry.py`
-  模型注册表，也是统一入口背后的总开关。
+  注册模型、定义默认超参数、将模型同数据加载入口配对。
 - `vit.py`
   原始 baseline ViT，带 learnable positional embedding。
 - `vit_baseline.py`
@@ -61,8 +80,15 @@
 
 ## `datasets/`
 
+- `registry.py`：数据集名称、类别数、默认输入尺寸，以及 ViT / ResNet 的数据加载分发。
+
 - `cifar10_data.py`
   CIFAR-10 数据读取和类别名。
+- `cifar100_data.py`
+  CIFAR-100 数据读取、固定 train/validation 划分和数据集专属标准化。
+- `svhn_data.py`
+  SVHN 官方 train/test split、固定 train/validation 划分、数字类别名和无水平翻转的
+  数据集专属增强/标准化。可选 `extra` split 不用于正式实验。
 - `cadb_data.py`
   CADB 数据读取、标签解析、split、dataloader。
 - `synthetic_orientation_data.py`
@@ -90,30 +116,8 @@
 - `checkpoints/`
   保存最佳模型参数。
 
-当前仓库中的正式实验目录：
-
-- `results/cadb_elements_positional_100e/`
-  CADB Elements 八模型、seed 42。
-- `results/cifar10_positional_8models/`
-  CIFAR-10 八模型、seed 42。
-- `results/cifar10_positional_8models_5seeds/`
-  CIFAR-10 八模型、seed 42-46，以及 mean ± std 汇总。
-
-当前本地还有若干未整理进最终论文协议的 exploratory 结果目录：
-
-- `results/cifar10_positional_squared_seed42/`
-- `results/cifar10_positional_radial_seed42/`
-- `results/cifar10_unfolding_15_seed42/`
-- `results/cifar10_hybrid_seed42/`
-- `results/cifar10_latent_fusion_seed42/`
-- `results/cifar10_fusion_variants_seed42/`
-- `results/cifar10_low_data_seed42/`
-- `results/smoke_*`
-
-这些目录用于筛选候选模型和检查图形规范。正式论文统计结论仍需要在修正 test
-holdout 流程后重新跑 multi-seed。
-
-历史上已有 56 个 checkpoint 和上述结果被 Git 追踪。不要因为 `checkpoints/` 出现在 `.gitignore` 中就假设这些历史文件未被追踪；清理前必须先制定跨设备保留方案。
+按研究问题查阅[实验与权重导航](EXPERIMENT_GUIDE.md)，不要根据时间戳或文件名判断实验是否正式。
+`python index_experiments.py` 扫描下述标准四件套，更新本机 `results/reports/inventory/`，不改动原始产物。
 
 ## 当前统一的实验目录结构
 
@@ -163,27 +167,6 @@ checkpoints/
 
 如果不显式传 `--experiment-name`，默认会用 `dataset` 名字作为实验目录名。
 
-下一组老师方法扩展统一使用：
-
-```text
-results/cifar10_teacher_extensions/
-checkpoints/cifar10_teacher_extensions/
-```
-
-## 推荐理解顺序
-
-如果你想熟悉整个项目，建议按这个顺序看：
-
-1. `README.md`
-2. `train_cifar10_experiment.py`
-3. `models/registry.py`
-4. `result_paths.py`
-5. `experiment_utils.py`
-6. `models/vit.py`
-7. `models/vit_baseline.py`
-8. `models/vit_axis_sinusoidal.py`
-9. `datasets/cadb_data.py`
-10. `docs/RESEARCH_PLAN.md` 中的当前证据、协议问题和下一步
 ## Dissertation and generalisation additions (2026-08-07)
 
 - `datasets/cifar100_data.py`
@@ -233,5 +216,30 @@ checkpoints/cifar10_teacher_extensions/
   Verifies sequence and coordinate mappings with labelled patches.
 - `tests/test_cifar100_registration.py`
   Verifies dataset metadata and the 100-logit model interface.
+- `tests/test_svhn_registration.py`
+  Verifies SVHN metadata, the 10-logit model interface, the fixed split and the
+  absence of horizontal flips in the digit pipeline.
+- `tests/test_fusion_unfolding_ablation.py`
+  Verifies the 2×2 fusion factors, row/column full-index patch assignment,
+  parameter matching and gradient flow through both branches.
+- `results/cifar10_fusion_ablation_smoke_20261025/`
+  Isolated one-epoch tiny-subset pipeline checks for three new fusion models.
+- `results/cifar10_fusion_full_index_ablation_3models_5seeds_lr3e4/`
+  Formal CIFAR-10 five-seed selected-checkpoint results for three new fusion
+  ablation cells. The existing axis-plus-MLP comparator stays in
+  `results/cifar10_final_vit_models_5seeds/`.
 - `thesis/tools/build_dissertation.py`
   Builds the one fixed no-figure MSc dissertation Word file from verified result tables.
+- `generate_cross_dataset_baseline_followup.py`
+  Audits the 10 new SVHN and 20 new CIFAR-100 five-seed runs against the
+  completed comparator suites, verifies selected checkpoints, and writes
+  validation-epoch PNG/PDF figures, selected-test tables, source CSVs, paired
+  accuracy effects and a manifest under
+  `results/reports/cross_dataset_baselines_20261030/`.
+- `datasets/external_pe_data.py` owns the DTD, EuroSAT RGB and PCam inputs,
+  fixed split policies and fingerprint generation. `prepare_external_pe_data.py`
+  checks and unpacks the author archives in `data/`.
+- `run_external_pe_benchmark.py` serialises the six-model external sweep on
+  one GPU, with separately named smoke outputs and audited resumability.
+  `generate_external_pe_report.py` exports the validated panels, test tables,
+  paired contrasts and PDF under `results/reports/external_pe_20261125/`.

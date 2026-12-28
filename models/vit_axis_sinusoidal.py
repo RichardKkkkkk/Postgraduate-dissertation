@@ -108,10 +108,11 @@ def build_squared_multiplicative_shifted_2d_embedding(row_positions, col_positio
     return build_multiplicative_shifted_2d_embedding(row_positions, col_positions, embed_dim).pow(2)
 
 
-class ViTAxisSinusoidal(nn.Module):
+class _FixedSinusoidalViT(nn.Module):
+    """One encoder for fixed tables. Subclasses only construct patch positions."""
+
     def __init__(
         self,
-        axis,
         img_size=224,
         patch_size=16,
         in_channels=3,
@@ -128,14 +129,12 @@ class ViTAxisSinusoidal(nn.Module):
         position_assignment="sequence_slot",
     ):
         super().__init__()
-        self.axis = axis
         self.position_assignment = validate_position_assignment(position_assignment)
         self.patch_embed = PatchEmbedding(img_size, patch_size, in_channels, embed_dim, unfolding=unfolding)
         self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim))
         self.pos_dropout = nn.Dropout(embedding_dropout)
 
-        axis_positions = build_axis_positions(self.patch_embed.img_size // self.patch_embed.patch_size, axis)
-        patch_pos_embed = build_sinusoidal_embedding(axis_positions, embed_dim)
+        patch_pos_embed = self._patch_positions(self.patch_embed.grid_size, embed_dim)
         cls_pos_embed = torch.zeros((1, embed_dim), dtype=torch.float32)
         full_pos_embed = torch.cat([cls_pos_embed, patch_pos_embed], dim=0).unsqueeze(0)
         self.register_buffer("pos_embed", full_pos_embed, persistent=False)
@@ -155,6 +154,9 @@ class ViTAxisSinusoidal(nn.Module):
         )
         self.norm = nn.LayerNorm(embed_dim)
         self.head = nn.Linear(embed_dim, num_classes)
+
+    def _patch_positions(self, grid_size, embed_dim):
+        raise NotImplementedError
 
     def forward_tokens(self, x):
         B = x.shape[0]
@@ -180,6 +182,36 @@ class ViTAxisSinusoidal(nn.Module):
         cls_output = self.forward_features(x)
         logits = self.head(cls_output)
         return logits
+
+
+class ViTAxisSinusoidal(_FixedSinusoidalViT):
+    def __init__(
+        self,
+        axis,
+        img_size=224,
+        patch_size=16,
+        in_channels=3,
+        embed_dim=768,
+        num_heads=8,
+        mlp_hidden_dim=None,
+        num_blocks=12,
+        num_classes=10,
+        embedding_dropout=0.0,
+        attention_dropout=0.0,
+        projection_dropout=0.0,
+        mlp_dropout=0.0,
+        unfolding="normal_row",
+        position_assignment="sequence_slot",
+    ):
+        self.axis = axis
+        super().__init__(
+            img_size, patch_size, in_channels, embed_dim, num_heads, mlp_hidden_dim,
+            num_blocks, num_classes, embedding_dropout, attention_dropout,
+            projection_dropout, mlp_dropout, unfolding, position_assignment,
+        )
+
+    def _patch_positions(self, grid_size, embed_dim):
+        return build_sinusoidal_embedding(build_axis_positions(grid_size, self.axis), embed_dim)
 
 
 class ViTRowSinusoidal(ViTAxisSinusoidal):
@@ -214,72 +246,12 @@ class ViTSequenceSinusoidal(ViTAxisSinusoidal):
         )
 
 
-class ViTRadialSinusoidal(nn.Module):
-    def __init__(
-        self,
-        img_size=224,
-        patch_size=16,
-        in_channels=3,
-        embed_dim=768,
-        num_heads=8,
-        mlp_hidden_dim=None,
-        num_blocks=12,
-        num_classes=10,
-        embedding_dropout=0.0,
-        attention_dropout=0.0,
-        projection_dropout=0.0,
-        mlp_dropout=0.0,
-        unfolding="normal_row",
-        position_assignment="sequence_slot",
-    ):
-        super().__init__()
-        self.position_assignment = validate_position_assignment(position_assignment)
-        self.patch_embed = PatchEmbedding(img_size, patch_size, in_channels, embed_dim, unfolding=unfolding)
-        self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim))
-        self.pos_dropout = nn.Dropout(embedding_dropout)
-
-        grid_size = self.patch_embed.img_size // self.patch_embed.patch_size
-        row_positions, col_positions = build_grid_positions(grid_size)
-        patch_pos_embed = build_radial_2d_embedding(row_positions, col_positions, embed_dim)
-        cls_pos_embed = torch.zeros((1, embed_dim), dtype=torch.float32)
-        full_pos_embed = torch.cat([cls_pos_embed, patch_pos_embed], dim=0).unsqueeze(0)
-        self.register_buffer("pos_embed", full_pos_embed, persistent=False)
-
-        self.blocks = nn.ModuleList(
-            [
-                Block(
-                    embed_dim,
-                    num_heads,
-                    mlp_hidden_dim,
-                    attention_dropout=attention_dropout,
-                    projection_dropout=projection_dropout,
-                    mlp_dropout=mlp_dropout,
-                )
-                for _ in range(num_blocks)
-            ]
-        )
-        self.norm = nn.LayerNorm(embed_dim)
-        self.head = nn.Linear(embed_dim, num_classes)
-
-    def forward(self, x):
-        B = x.shape[0]
-        x = self.patch_embed(x)
-
-        cls_tokens = self.cls_token.expand(B, -1, -1)
-        x = torch.cat((cls_tokens, x), dim=1)
-        x = x + fixed_pos_embed_in_token_order(self, x)
-        x = self.pos_dropout(x)
-
-        for block in self.blocks:
-            x = block(x)
-
-        x = self.norm(x)
-        cls_output = x[:, 0]
-        logits = self.head(cls_output)
-        return logits
+class ViTRadialSinusoidal(_FixedSinusoidalViT):
+    def _patch_positions(self, grid_size, embed_dim):
+        return build_radial_2d_embedding(*build_grid_positions(grid_size), embed_dim)
 
 
-class ViTAdditiveSinusoidal(nn.Module):
+class ViTAdditiveSinusoidal(_FixedSinusoidalViT):
     def __init__(
         self,
         img_size=224,
@@ -298,55 +270,16 @@ class ViTAdditiveSinusoidal(nn.Module):
         unfolding="normal_row",
         position_assignment="sequence_slot",
     ):
-        super().__init__()
         self.shifted_wavelength = shifted_wavelength
-        self.position_assignment = validate_position_assignment(position_assignment)
-        self.patch_embed = PatchEmbedding(img_size, patch_size, in_channels, embed_dim, unfolding=unfolding)
-        self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim))
-        self.pos_dropout = nn.Dropout(embedding_dropout)
-
-        grid_size = self.patch_embed.img_size // self.patch_embed.patch_size
-        row_positions, col_positions = build_grid_positions(grid_size)
-        if shifted_wavelength:
-            patch_pos_embed = build_additive_shifted_2d_embedding(row_positions, col_positions, embed_dim)
-        else:
-            patch_pos_embed = build_additive_2d_embedding(row_positions, col_positions, embed_dim)
-        cls_pos_embed = torch.zeros((1, embed_dim), dtype=torch.float32)
-        full_pos_embed = torch.cat([cls_pos_embed, patch_pos_embed], dim=0).unsqueeze(0)
-        self.register_buffer("pos_embed", full_pos_embed, persistent=False)
-
-        self.blocks = nn.ModuleList(
-            [
-                Block(
-                    embed_dim,
-                    num_heads,
-                    mlp_hidden_dim,
-                    attention_dropout=attention_dropout,
-                    projection_dropout=projection_dropout,
-                    mlp_dropout=mlp_dropout,
-                )
-                for _ in range(num_blocks)
-            ]
+        super().__init__(
+            img_size, patch_size, in_channels, embed_dim, num_heads, mlp_hidden_dim,
+            num_blocks, num_classes, embedding_dropout, attention_dropout,
+            projection_dropout, mlp_dropout, unfolding, position_assignment,
         )
-        self.norm = nn.LayerNorm(embed_dim)
-        self.head = nn.Linear(embed_dim, num_classes)
 
-    def forward(self, x):
-        B = x.shape[0]
-        x = self.patch_embed(x)
-
-        cls_tokens = self.cls_token.expand(B, -1, -1)
-        x = torch.cat((cls_tokens, x), dim=1)
-        x = x + fixed_pos_embed_in_token_order(self, x)
-        x = self.pos_dropout(x)
-
-        for block in self.blocks:
-            x = block(x)
-
-        x = self.norm(x)
-        cls_output = x[:, 0]
-        logits = self.head(cls_output)
-        return logits
+    def _patch_positions(self, grid_size, embed_dim):
+        build = build_additive_shifted_2d_embedding if self.shifted_wavelength else build_additive_2d_embedding
+        return build(*build_grid_positions(grid_size), embed_dim)
 
 
 class ViTAdditiveSinusoidalShifted(ViTAdditiveSinusoidal):
@@ -354,7 +287,7 @@ class ViTAdditiveSinusoidalShifted(ViTAdditiveSinusoidal):
         super().__init__(shifted_wavelength=True, **kwargs)
 
 
-class ViTMultiplicativeSinusoidal(nn.Module):
+class ViTMultiplicativeSinusoidal(_FixedSinusoidalViT):
     def __init__(
         self,
         img_size=224,
@@ -374,62 +307,22 @@ class ViTMultiplicativeSinusoidal(nn.Module):
         unfolding="normal_row",
         position_assignment="sequence_slot",
     ):
-        super().__init__()
         self.shifted_wavelength = shifted_wavelength
         self.squared = squared
-        self.position_assignment = validate_position_assignment(position_assignment)
-        self.patch_embed = PatchEmbedding(img_size, patch_size, in_channels, embed_dim, unfolding=unfolding)
-        self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim))
-        self.pos_dropout = nn.Dropout(embedding_dropout)
-
-        grid_size = self.patch_embed.img_size // self.patch_embed.patch_size
-        row_positions, col_positions = build_grid_positions(grid_size)
-        if shifted_wavelength and squared:
-            patch_pos_embed = build_squared_multiplicative_shifted_2d_embedding(
-                row_positions, col_positions, embed_dim
-            )
-        elif shifted_wavelength:
-            patch_pos_embed = build_multiplicative_shifted_2d_embedding(row_positions, col_positions, embed_dim)
-        elif squared:
-            patch_pos_embed = build_squared_multiplicative_2d_embedding(row_positions, col_positions, embed_dim)
-        else:
-            patch_pos_embed = build_multiplicative_2d_embedding(row_positions, col_positions, embed_dim)
-        cls_pos_embed = torch.zeros((1, embed_dim), dtype=torch.float32)
-        full_pos_embed = torch.cat([cls_pos_embed, patch_pos_embed], dim=0).unsqueeze(0)
-        self.register_buffer("pos_embed", full_pos_embed, persistent=False)
-
-        self.blocks = nn.ModuleList(
-            [
-                Block(
-                    embed_dim,
-                    num_heads,
-                    mlp_hidden_dim,
-                    attention_dropout=attention_dropout,
-                    projection_dropout=projection_dropout,
-                    mlp_dropout=mlp_dropout,
-                )
-                for _ in range(num_blocks)
-            ]
+        super().__init__(
+            img_size, patch_size, in_channels, embed_dim, num_heads, mlp_hidden_dim,
+            num_blocks, num_classes, embedding_dropout, attention_dropout,
+            projection_dropout, mlp_dropout, unfolding, position_assignment,
         )
-        self.norm = nn.LayerNorm(embed_dim)
-        self.head = nn.Linear(embed_dim, num_classes)
 
-    def forward(self, x):
-        B = x.shape[0]
-        x = self.patch_embed(x)
-
-        cls_tokens = self.cls_token.expand(B, -1, -1)
-        x = torch.cat((cls_tokens, x), dim=1)
-        x = x + fixed_pos_embed_in_token_order(self, x)
-        x = self.pos_dropout(x)
-
-        for block in self.blocks:
-            x = block(x)
-
-        x = self.norm(x)
-        cls_output = x[:, 0]
-        logits = self.head(cls_output)
-        return logits
+    def _patch_positions(self, grid_size, embed_dim):
+        if self.squared:
+            build = (build_squared_multiplicative_shifted_2d_embedding if self.shifted_wavelength
+                     else build_squared_multiplicative_2d_embedding)
+        else:
+            build = (build_multiplicative_shifted_2d_embedding if self.shifted_wavelength
+                     else build_multiplicative_2d_embedding)
+        return build(*build_grid_positions(grid_size), embed_dim)
 
 
 class ViTMultiplicativeSinusoidalShifted(ViTMultiplicativeSinusoidal):
@@ -570,6 +463,89 @@ class ViTRowColLatentFusion(nn.Module):
         fused_latent = self.fusion(fused_latent)
         logits = self.head(fused_latent)
         return logits
+
+
+class ViTRowColFusionAblation(nn.Module):
+    """Separate the effects of encoder position semantics and fusion head."""
+
+    def __init__(
+        self,
+        img_size=224,
+        patch_size=16,
+        in_channels=3,
+        embed_dim=768,
+        num_heads=8,
+        mlp_hidden_dim=None,
+        num_blocks=12,
+        num_classes=10,
+        embedding_dropout=0.0,
+        attention_dropout=0.0,
+        projection_dropout=0.0,
+        mlp_dropout=0.0,
+        encoder_scheme="axis",
+        fusion_head="direct",
+    ):
+        super().__init__()
+        if encoder_scheme not in ("axis", "full_index"):
+            raise ValueError(f"Unsupported fusion encoder scheme: {encoder_scheme}")
+        if fusion_head not in ("direct", "mlp"):
+            raise ValueError(f"Unsupported fusion head: {fusion_head}")
+
+        self.encoder_scheme = encoder_scheme
+        self.fusion_head = fusion_head
+        encoder_kwargs = {
+            "img_size": img_size,
+            "patch_size": patch_size,
+            "in_channels": in_channels,
+            "embed_dim": embed_dim,
+            "num_heads": num_heads,
+            "mlp_hidden_dim": mlp_hidden_dim,
+            "num_blocks": num_blocks,
+            "num_classes": num_classes,
+            "embedding_dropout": embedding_dropout,
+            "attention_dropout": attention_dropout,
+            "projection_dropout": projection_dropout,
+            "mlp_dropout": mlp_dropout,
+        }
+
+        if encoder_scheme == "axis":
+            self.row_encoder = ViTAxisSinusoidal(
+                axis="row", unfolding="normal_row", **encoder_kwargs
+            )
+            self.col_encoder = ViTAxisSinusoidal(
+                axis="col", unfolding="normal_row", **encoder_kwargs
+            )
+        else:
+            self.row_encoder = ViTSequenceSinusoidal(
+                unfolding="normal_row", **encoder_kwargs
+            )
+            self.col_encoder = ViTSequenceSinusoidal(
+                unfolding="normal_col", **encoder_kwargs
+            )
+
+        self.row_encoder.head = nn.Identity()
+        self.col_encoder.head = nn.Identity()
+
+        if fusion_head == "mlp":
+            fusion_hidden_dim = mlp_hidden_dim or embed_dim * 4
+            self.fusion = nn.Sequential(
+                nn.LayerNorm(embed_dim * 2),
+                nn.Linear(embed_dim * 2, fusion_hidden_dim),
+                nn.GELU(),
+                nn.Dropout(mlp_dropout),
+                nn.Linear(fusion_hidden_dim, embed_dim),
+                nn.Dropout(projection_dropout),
+            )
+            self.head = nn.Linear(embed_dim, num_classes)
+        else:
+            self.fusion = nn.Identity()
+            self.head = nn.Linear(embed_dim * 2, num_classes)
+
+    def forward(self, x):
+        row_latent = self.row_encoder.forward_features(x)
+        col_latent = self.col_encoder.forward_features(x)
+        fused_latent = torch.cat((row_latent, col_latent), dim=1)
+        return self.head(self.fusion(fused_latent))
 
 
 class ViTRowColMeanFusion(nn.Module):
