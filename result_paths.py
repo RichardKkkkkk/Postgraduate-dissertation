@@ -1,6 +1,11 @@
 from pathlib import Path
 
 
+def build_run_name(model_name: str, seed: int, run_prefix: str | None):
+    base_name = f"{model_name}_seed{seed}"
+    return f"{run_prefix}_{base_name}" if run_prefix else base_name
+
+
 def _clean_name(value: str | None):
     if value is None:
         return None
@@ -119,11 +124,8 @@ def _resolve_experiment_folder_paths(results_dir: Path, run_name: str, experimen
     if not run_slug:
         return None
 
-    candidate_roots = []
     experiment_slug = _clean_name(experiment_name)
-    if experiment_slug:
-        candidate_roots.append(results_dir / experiment_slug)
-    candidate_roots.append(results_dir)
+    candidate_roots = [results_dir / experiment_slug] if experiment_slug else [results_dir]
     if not experiment_slug and results_dir.exists():
         candidate_roots.extend(
             path
@@ -172,11 +174,8 @@ def _resolve_accidental_run_folder_paths(results_dir: Path, run_name: str, exper
     if not run_slug:
         return None
 
-    candidate_roots = []
     experiment_slug = _clean_name(experiment_name)
-    if experiment_slug:
-        candidate_roots.append(results_dir / experiment_slug)
-    candidate_roots.append(results_dir)
+    candidate_roots = [results_dir / experiment_slug] if experiment_slug else [results_dir]
 
     for root in candidate_roots:
         matches = sorted(root.glob(f"**/{run_slug}/summary.json"))
@@ -239,4 +238,6 @@ def resolve_run_artifact_paths(results_dir: Path, run_name: str, experiment_name
     if accidental_run_layout is not None:
         return accidental_run_layout
 
+    if _clean_name(experiment_name):
+        raise FileNotFoundError(f"Run {run_name!r} not found in experiment {experiment_name!r}")
     return _resolve_legacy_root_paths(results_dir, run_name)

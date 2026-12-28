@@ -3242,7 +3242,9 @@ def export_seed_summary_ppt(
         "Mean/std, min/max, and selected-epoch summary across seeds.",
         section_label="Aggregate Table",
     )
-    headers = ["Model", "Seeds", "Best Val Acc", "Test Acc", "Macro F1", "Best Epoch"]
+    selected = seed_summary["source_manifest"].get("validation_accuracy_source") == "selected_model.val_acc"
+    val_label = "Selected Val Acc" if selected else "Legacy Val Acc"
+    headers = ["Model", "Seeds", val_label, "Test Acc", "Macro F1", "Selected Epoch"]
     rows = []
     for row in summary_rows:
         rows.append(
@@ -3273,7 +3275,7 @@ def export_seed_summary_ppt(
         "Aggregate deltas are measured against the selected baseline reference model.",
         section_label="Delta Table",
     )
-    headers = ["Model", "Best Val Acc Delta", "Test Acc Delta", "Macro F1 Delta"]
+    headers = ["Model", f"{val_label} Delta", "Test Acc Delta", "Macro F1 Delta"]
     rows = []
     for row in delta_rows:
         rows.append(

@@ -1,6 +1,15 @@
 # 研究计划
 
-最近对齐：2026-07-20
+## 当前决策
+
+六个方法的跨数据集覆盖、结果来源与补跑条件见[实验与权重导航](EXPERIMENT_GUIDE.md)。
+[最新复盘](RESEARCH_AUDIT.md)：本地 PCam 文件已与作者哈希核对，需与复现者对齐划分、1D 索引和 CLS 约定。
+优先独立复现 EuroSAT，预先指定总体结果和 Highway/River 互判数，验证集再区分保留局部邻域与完全随机分配。
+CIFAR-10 5k 学习率反转另作可选的独立复现，不继续扩展 fusion。
+如保留六个数据集的完整矩阵，仅缺 CIFAR-100 Radial 五次训练。暂不启动新训练。
+下文为分阶段记录，章节中的“下一组”均指当时的计划。
+
+## 早期规划（2026-07-20）
 
 这个文档回答三个问题：
 
@@ -552,3 +561,103 @@ references, and with the existing core PE methods. Report test accuracy/loss,
 five-seed 95% t intervals, and paired differences. Validation curves describe
 training behaviour only. Extending the new branches to fusion, low-data or
 CIFAR-100 is a later experimental decision.
+
+## 2026-10-20 SVHN cross-dataset extension
+
+SVHN is selected as the next dataset because it changes the image domain while
+preserving the 32×32 RGB input, 4×4 patches, 8×8 token grid and compact ViT
+backbone used for CIFAR-10/100. This gives a cleaner dataset-generalisation test
+than changing both the dataset and model resolution. CIFAR-100 remains part of
+the evidence; SVHN is an additional third benchmark, not a replacement.
+
+The prespecified comparison covers the nine core PE conditions: no PE,
+learnable, row, column, additive, shifted additive, multiplicative, shifted
+multiplicative and radial. It uses seeds42--46, `split_seed=42`, 100 epochs,
+batch size128, `lr=3e-4`, weight decay0.05, zero dropout and the
+selected-checkpoint-only test protocol. The official training split supplies a
+fixed 90/10 train/validation partition; the official test split remains the
+holdout, and the optional `extra` split is excluded. This is a 45-run matrix.
+
+SVHN uses dataset-specific normalisation and random crop with padding4 but no
+horizontal flip. These transforms are shared by all nine models. Cross-dataset
+claims will concern within-dataset ranking consistency and seed-matched effects,
+not direct comparison of absolute accuracy between CIFAR and SVHN. Fusion
+unfolding/head ablations remain a separate later experiment so that dataset and
+architecture changes are not confounded.
+
+## 2026-10-25 Fusion encoder/head ablation after SVHN
+
+The supervisor's suggestion to repeat row/column fusion with conventional ViT
+unfolding requires a terminology correction: all five historical fusion models
+already use row-major token storage for both encoders. Their fixed PE is
+axis-only, `S(r)` versus `S(c)`. The later full-index sinusoidal models supply
+the meaningful new comparison: one encoder uses row-major patch order with
+`S(r*Nc+c)`, and the other uses column-major order with `S(c*Nr+r)`.
+
+Use a 2×2 design on CIFAR-10 to separate encoder position semantics and the
+fusion head. Reuse the five-seed historical axis-PE plus concat-MLP summaries;
+train axis-PE plus direct linear head, full-index PE plus the matching MLP
+head, and full-index PE plus direct linear head, each with seeds 42--46 and the
+formal `lr=3e-4` protocol. This requires 15 new runs. Direct concatenation
+predicts from a `(B, 256)` representation through one linear classifier. The
+MLP cells have equal parameter counts; the direct cells likewise match each
+other, so within-head encoder comparisons are capacity matched.
+
+The primary estimands are paired selected-checkpoint test accuracy and loss
+differences under the same seeds. Report mean ± 95% t intervals and parameter
+counts. Validation epoch curves may describe convergence. Neither the tiny
+smoke results nor the potentially confounded historical single-seed experiments
+should support a performance claim. This is an exploratory fusion extension,
+not a change to the three core dissertation research questions. The new
+full-index pair changes both sequence order and patch-to-fixed-PE assignment,
+so any measured effect cannot be attributed to storage order alone.
+
+The three new models are ready and pass unit and one-epoch pipeline tests. A
+Windows task queues their 15 formal runs after the 45-run SVHN suite completes;
+the two suites do not train concurrently on the local GPU.
+
+## 2026-10-30 Supervisor baseline and shift follow-up
+
+The 2026-10-27 SVHN figures used `S(r)` and `S(c)` single-axis PE, not the
+later full-index row-/column-major 1D sinusoidal ViT baselines. Those
+full-index baselines already have five formal CIFAR-10 runs each. To address
+the supervisor's comparison request without expanding fusion to every
+dataset, run both full-index baselines on SVHN (2 × 5 runs). On CIFAR-100,
+run the same two baselines and the non-shifted additive/multiplicative models
+(4 × 5 runs); existing CIFAR-100 shifted variants can then be compared
+within seed. Reuse the formal lr3e-4, fixed-split and selected-checkpoint-only
+protocol. Never interpret single-axis PE differences as an unfolding effect,
+or claim a CIFAR-100 shifted effect before non-shifted results exist.
+
+The follow-up completed on 2026-10-30 (SVHN 10/10, CIFAR-100 20/20).
+The selected-test comparisons and audit are in
+`results/reports/cross_dataset_baselines_20261030/`. SVHN full-index
+row-/column-major baselines are nearly tied, whereas the old single-axis
+`S(r)` and `S(c)` models differ; this rules out interpreting that earlier
+difference as a pure unfolding effect. On CIFAR-100, neither shifted
+additive nor shifted multiplicative has a consistent paired accuracy
+advantage over its unshifted counterpart across five seeds. These are
+dataset-specific descriptive results, not universal or strong significance
+claims. The same fixed split seed is used for all five training seeds.
+
+## 2026-11-25 Six-model external benchmark
+
+Compare three references (row-major and column-major fixed full-index 1D
+sinusoidal, and learnable absolute) to shifted multiplicative, shifted additive
+and radial on DTD, EuroSAT RGB and PatchCamelyon. The email calls fusion optional;
+leave it out of the six-model core. Do not add backup datasets, unshifted variants
+or corruption tests before this matrix is complete. Keep previous experiments.
+
+Use DTD official partition 1, a fixed 70/10/20 image-level stratified EuroSAT
+split (seed 42), and the original whole-slide-disjoint PCam splits. EuroSAT's
+image-level split is not a geographic holdout. For all three, use 64 px RGB,
+8 px patches, antialiased bilinear resizing, fixed [-1,1] scaling and no geometric
+augmentation. This preserves the compact ViT's 8×8 patch grid but is not identical
+to the existing 32 px input pipeline. Compare ranking and paired effects within
+datasets, not absolute accuracies across domains or causal dataset attributes.
+
+Use the existing AdamW/early-stopping and selected-checkpoint-only protocol,
+training seeds 42--46 (90 formal fits total). All six curves share an axis for
+validation accuracy and another for validation loss; results PDF uses test
+accuracy/loss mean ± 95% intervals and paired candidate-minus-baseline differences.
+Only complete five-seed suites enter the report.

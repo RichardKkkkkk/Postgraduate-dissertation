@@ -13,3 +13,4 @@ results/**/.DS_Store
 __pycache__/
 *.pyc
 tmp_*/
+results/reports/inventory/

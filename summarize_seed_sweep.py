@@ -13,7 +13,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from models.registry import EXPERIMENT_REGISTRY
+from models.registry import DATASET_DISPLAY_NAMES, DEFAULT_MODELS, EXPERIMENT_REGISTRY
 from paper_plotting import (
     PAPER_FIGSIZE,
     finish_epoch_axis,
@@ -25,10 +25,9 @@ from paper_plotting import (
     scale_metric_values,
     setup_paper_plot_style,
 )
-from result_paths import build_report_artifact_dirs, resolve_run_artifact_paths
+from result_paths import build_report_artifact_dirs, build_run_name, resolve_run_artifact_paths
 
 
-DEFAULT_MODELS = ["vit_baseline", "vit_learnable_position", "vit_rope"]
 DEFAULT_METRICS = ["best_val_acc", "test_acc", "macro_f1"]
 CURVE_METRICS = [
     "train_loss",
@@ -38,7 +37,7 @@ CURVE_METRICS = [
     "val_macro_f1",
 ]
 METRIC_LABELS = {
-    "best_val_acc": "Best Validation Accuracy",
+    "best_val_acc": "Selected Validation Accuracy",
     "test_acc": "Selected Test Accuracy",
     "macro_f1": "Selected Test Macro F1",
 }
@@ -53,22 +52,10 @@ CURVE_METRIC_LABELS = {
     "test_macro_f1": "Test Macro F1",
 }
 SUMMARY_METRIC_EXTRACTORS = {
-    "best_val_acc": lambda summary: float(summary["best_val_acc"]),
+    "best_val_acc": lambda summary: float(summary["selected_model"]["val_acc"]),
     "test_acc": lambda summary: float(summary["selected_model"]["test_acc"]),
     "macro_f1": lambda summary: float(summary["selected_model"]["test_macro_f1"]),
     "best_epoch": lambda summary: int(summary["selected_model"]["epoch"]),
-}
-
-DATASET_DISPLAY_NAMES = {
-    "cifar10": "CIFAR-10",
-    "cadb_elements": "CADB Elements",
-    "cadb_orientation": "CADB Orientation",
-    "cadb_scene": "CADB Scene",
-    "synthetic_orientation": "Synthetic Orientation",
-    "synthetic_orientation_clean": "Synthetic Orientation Clean",
-    "synthetic_orientation_hard": "Synthetic Orientation Hard",
-    "synthetic_row_code": "Synthetic Row Code",
-    "synthetic_col_code": "Synthetic Column Code",
 }
 
 
@@ -118,13 +105,6 @@ def parse_args():
         help="Metrics to summarize.",
     )
     return parser.parse_args()
-
-
-def build_run_name(model_name: str, seed: int, run_prefix: str | None):
-    base_name = f"{model_name}_seed{seed}"
-    if run_prefix:
-        return f"{run_prefix}_{base_name}"
-    return base_name
 
 
 def make_default_report_name(args):
@@ -184,6 +164,8 @@ def get_dataset_display_name(dataset_name: str | None):
 
 
 def collect_run_rows(args):
+    if len(set(args.seeds)) != len(args.seeds) or len(set(args.models)) != len(args.models):
+        raise ValueError("Duplicate seeds or models would count a run more than once")
     rows = []
     histories = []
     dataset_names = set()
@@ -205,7 +187,12 @@ def collect_run_rows(args):
             history = load_history(metrics_path)
             config_path = artifact_paths["config_path"]
             config = load_json(config_path) if config_path is not None else {}
-            dataset_name = get_dataset_name_from_config(config)
+            saved = summary.get("config", {})
+            if saved.get("model", model_name) != model_name or saved.get("seed", seed) != seed:
+                raise ValueError(f"Run identity mismatch: {summary_path}")
+            dataset_name = get_dataset_name_from_config(config) or get_dataset_name_from_config(saved)
+            if saved.get("dataset", dataset_name) != dataset_name:
+                raise ValueError(f"Dataset mismatch between summary and config: {summary_path}")
             if dataset_name:
                 dataset_names.add(dataset_name)
             row = {
@@ -229,8 +216,9 @@ def collect_run_rows(args):
                     "history": history,
                 }
             )
-    shared_dataset_name = next(iter(dataset_names)) if len(dataset_names) == 1 else None
-    return rows, histories, shared_dataset_name
+    if len(dataset_names) > 1:
+        raise ValueError(f"Cannot aggregate different datasets: {sorted(dataset_names)}")
+    return rows, histories, next(iter(dataset_names), None)
 
 
 def summarize_by_model(rows, metrics):
@@ -288,6 +276,8 @@ def determine_seed_winners(rows, metric):
 
 
 def build_headline_insights(rows, summary_rows, reference_model):
+    if "test_acc_mean" not in summary_rows[0]:
+        return []
     insights = []
     summary_by_model = {row["model"]: row for row in summary_rows}
     test_winners = determine_seed_winners(rows, "test_acc")
@@ -465,7 +455,7 @@ def write_overview(
         handle.write("## Aggregate Table\n\n")
         header = (
             "| Model | "
-            + " | ".join(f"{metric} mean +- std" for metric in metric_headers)
+            + " | ".join(f"{METRIC_LABELS[metric]} mean +- std" for metric in metric_headers)
             + " |\n"
         )
         separator = "|---" * (len(metric_headers) + 1) + "|\n"
@@ -483,7 +473,7 @@ def write_overview(
         handle.write("## Delta Vs Reference\n\n")
         delta_header = (
             "| Model | "
-            + " | ".join(f"{metric} delta" for metric in metric_headers)
+            + " | ".join(f"{METRIC_LABELS[metric]} delta" for metric in metric_headers)
             + " |\n"
         )
         handle.write(delta_header)
@@ -544,6 +534,7 @@ def main():
     write_overview(overview_md, args, summary_rows, delta_rows, insights, curve_metrics)
 
     manifest = {
+        "validation_accuracy_source": "selected_model.val_acc",
         "report_name": report_name,
         "seeds": args.seeds,
         "models": args.models,

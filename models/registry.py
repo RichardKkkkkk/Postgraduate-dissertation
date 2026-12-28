@@ -1,3 +1,5 @@
+"""Model catalogue. Use EXPERIMENT_REGISTRY[name] for training and replay."""
+
 import argparse
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -5,23 +7,21 @@ from typing import Any, Callable
 import torch.nn as nn
 from torchvision import models
 
-from datasets.cadb_data import (
+# Keep dataset metadata importable here for existing scripts and notebooks.
+from datasets.registry import (
     CADB_ELEMENT_LABELS,
-    build_cadb_elements_multilabel_dataloaders,
-    build_cadb_orientation_dataloaders,
-    build_cadb_scene_dataloaders,
-)
-from datasets.cifar10_data import build_resnet_dataloaders, build_vit_dataloaders
-from datasets.cifar100_data import (
-    build_resnet_dataloaders as build_cifar100_resnet_dataloaders,
-    build_vit_dataloaders as build_cifar100_vit_dataloaders,
-)
-from datasets.synthetic_orientation_data import (
-    build_synthetic_col_code_dataloaders,
-    build_synthetic_orientation_clean_dataloaders,
-    build_synthetic_orientation_hard_dataloaders,
-    build_synthetic_orientation_dataloaders,
-    build_synthetic_row_code_dataloaders,
+    DATASET_DEFAULT_IMAGE_SIZE,
+    DATASET_DISPLAY_NAMES,
+    DATASET_NUM_CLASSES,
+    EXTERNAL_DATASETS,
+    NATIVE_VIT_LOADERS,
+    SUPPORTED_DATASETS,
+    build_resnet18_imagenet_dataloaders,
+    build_resnet18_scratch_dataloaders,
+    build_vit_family_dataloaders,
+    get_dataset_display_name,
+    get_dataset_image_size,
+    get_dataset_num_classes,
 )
 from .vit import ViT
 from .vit_axis_sinusoidal import (
@@ -34,6 +34,7 @@ from .vit_axis_sinusoidal import (
     ViTRadialSinusoidal,
     ViTRowColCrossAttentionFusion,
     ViTRowColCrossAttentionMLPHeadFusion,
+    ViTRowColFusionAblation,
     ViTRowColLatentFusion,
     ViTRowColMeanFusion,
     ViTRowColMeanMLPFusion,
@@ -60,54 +61,7 @@ class ExperimentSpec:
 
 
 EXPERIMENT_REGISTRY: dict[str, ExperimentSpec] = {}
-SUPPORTED_DATASETS = (
-    "cifar10",
-    "cifar100",
-    "synthetic_orientation",
-    "synthetic_orientation_clean",
-    "synthetic_orientation_hard",
-    "synthetic_row_code",
-    "synthetic_col_code",
-    "cadb_orientation",
-    "cadb_scene",
-    "cadb_elements",
-)
-DATASET_NUM_CLASSES = {
-    "cifar10": 10,
-    "cifar100": 100,
-    "synthetic_orientation": 2,
-    "synthetic_orientation_clean": 2,
-    "synthetic_orientation_hard": 2,
-    "synthetic_row_code": 2,
-    "synthetic_col_code": 2,
-    "cadb_orientation": 2,
-    "cadb_scene": 10,
-    "cadb_elements": len(CADB_ELEMENT_LABELS),
-}
-DATASET_DEFAULT_IMAGE_SIZE = {
-    "cifar10": 32,
-    "cifar100": 32,
-    "synthetic_orientation": 32,
-    "synthetic_orientation_clean": 32,
-    "synthetic_orientation_hard": 32,
-    "synthetic_row_code": 32,
-    "synthetic_col_code": 32,
-    "cadb_orientation": 96,
-    "cadb_scene": 96,
-    "cadb_elements": 96,
-}
-DATASET_DISPLAY_NAMES = {
-    "cifar10": "CIFAR-10",
-    "cifar100": "CIFAR-100",
-    "synthetic_orientation": "Synthetic Orientation",
-    "synthetic_orientation_clean": "Synthetic Orientation Clean",
-    "synthetic_orientation_hard": "Synthetic Orientation Hard",
-    "synthetic_row_code": "Synthetic Row-Code",
-    "synthetic_col_code": "Synthetic Column-Code",
-    "cadb_orientation": "CADB Orientation",
-    "cadb_scene": "CADB Scene Categories",
-    "cadb_elements": "CADB Composition Elements",
-}
+DEFAULT_MODELS = ["vit_baseline", "vit_learnable_position", "vit_rope"]
 
 
 def register_experiment(spec: ExperimentSpec):
@@ -116,22 +70,16 @@ def register_experiment(spec: ExperimentSpec):
     EXPERIMENT_REGISTRY[spec.model_name] = spec
 
 
-def get_dataset_num_classes(dataset_name):
-    return DATASET_NUM_CLASSES[dataset_name]
-
-
-def get_dataset_image_size(args):
-    return args.image_size or DATASET_DEFAULT_IMAGE_SIZE[args.dataset]
-
-
-def get_dataset_display_name(dataset_name):
-    return DATASET_DISPLAY_NAMES[dataset_name]
-
-
 def build_vit_model_config(args):
+    size = get_dataset_image_size(args)
+    patch = 8 if args.dataset in EXTERNAL_DATASETS else 4
+    if size <= 0 or size % patch:
+        raise ValueError(f"Image size {size} must be a positive multiple of patch size {patch}")
+    if args.dataset in NATIVE_VIT_LOADERS and size != DATASET_DEFAULT_IMAGE_SIZE[args.dataset]:
+        raise ValueError(f"{args.dataset} ViT loaders use native 32px images; omit --image-size")
     return {
-        "img_size": get_dataset_image_size(args),
-        "patch_size": 4,
+        "img_size": size,
+        "patch_size": patch,
         "in_channels": 3,
         "num_classes": get_dataset_num_classes(args.dataset),
         "embed_dim": 128,
@@ -145,340 +93,151 @@ def build_vit_model_config(args):
     }
 
 
-def build_vit_model_config_with_unfolding(args, unfolding):
-    model_config = build_vit_model_config(args)
-    model_config["unfolding"] = unfolding
-    return model_config
+def _vit(name, model_class, title, *, config=None, variant=None, **metadata):
+    """Register a compact ViT. Only config is passed to the constructor."""
+    def build(args):
+        options = build_vit_model_config(args)
+        if model_class in (ViTRoPE, ViTRoPE2D):
+            options["rope_base"] = args.rope_base
+        options.update(config or {})
+        return model_class(**options), options
+
+    metadata.setdefault("position_encoding", name)
+    register_experiment(ExperimentSpec(
+        model_name=f"vit_{name}", architecture="vit", variant=variant or name,
+        plot_title_prefix=f"ViT {title}",
+        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
+        build_model=build, build_dataloaders=build_vit_family_dataloaders,
+        extra_summary_fields=metadata,
+    ))
 
 
-def build_vit_fixed_pe_config(args, unfolding, position_assignment="sequence_slot"):
-    model_config = build_vit_model_config_with_unfolding(args, unfolding)
-    model_config["position_assignment"] = position_assignment
-    return model_config
+# Keep registration order stable for --all-models and historical plot ordering.
+_vit("baseline", ViTBaseline, "Baseline (No Pos)", position_encoding="none", unfolding="normal_row")
+_vit("learnable_position", ViT, "Learnable Position", position_encoding="absolute", unfolding="normal_row")
+_vit("rope", ViTRoPE, "RoPE")
 
-
-def build_vit_learnable_position_model(args):
-    model_config = build_vit_model_config(args)
-    return ViT(**model_config), model_config
-
-
-def build_vit_baseline_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTBaseline(**model_config), model_config
-
-
-def build_vit_rope_model(args):
-    model_config = build_vit_model_config(args)
-    model_config["rope_base"] = args.rope_base
-    return ViTRoPE(**model_config), model_config
-
-
-def build_vit_rope_2d_model(args):
-    model_config = build_vit_model_config(args)
-    model_config["rope_base"] = args.rope_base
-    return ViTRoPE2D(**model_config), model_config
-
-
-def build_vit_row_sinusoidal_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTRowSinusoidal(**model_config), model_config
-
-
-def build_vit_col_sinusoidal_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTColSinusoidal(**model_config), model_config
-
-
-def build_vit_radial_sinusoidal_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTRadialSinusoidal(**model_config), model_config
-
-
-def build_vit_additive_sinusoidal_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTAdditiveSinusoidal(**model_config), model_config
-
-
-def build_vit_additive_sinusoidal_shifted_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTAdditiveSinusoidalShifted(**model_config), model_config
-
-
-def build_vit_multiplicative_sinusoidal_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTMultiplicativeSinusoidal(**model_config), model_config
-
-
-def build_vit_multiplicative_sinusoidal_shifted_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTMultiplicativeSinusoidalShifted(**model_config), model_config
-
-
-def build_vit_squared_multiplicative_sinusoidal_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTSquaredMultiplicativeSinusoidal(**model_config), model_config
-
-
-def build_vit_squared_multiplicative_sinusoidal_shifted_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTSquaredMultiplicativeSinusoidalShifted(**model_config), model_config
-
-
-def build_vit_normal_col_learnable_multiplicative_sinusoidal_model(args):
-    model_config = build_vit_model_config_with_unfolding(args, "normal_col")
-    return ViTLearnableMultiplicativeSinusoidal(**model_config), model_config
-
-
-def build_vit_row_col_latent_fusion_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTRowColLatentFusion(**model_config), model_config
-
-
-def build_vit_row_col_mean_fusion_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTRowColMeanFusion(**model_config), model_config
-
-
-def build_vit_row_col_mean_mlp_fusion_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTRowColMeanMLPFusion(**model_config), model_config
-
-
-def build_vit_row_col_cross_attention_fusion_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTRowColCrossAttentionFusion(**model_config), model_config
-
-
-def build_vit_row_col_cross_attention_mlp_head_fusion_model(args):
-    model_config = build_vit_model_config(args)
-    return ViTRowColCrossAttentionMLPHeadFusion(**model_config), model_config
-
-
-UNFOLDING_MODEL_CLASSES = {
-    "baseline": {
-        "class": ViTBaseline,
-        "variant": "baseline",
-        "plot_title": "ViT Baseline (No Pos)",
-        "position_encoding": "none",
-    },
-    "learnable_position": {
-        "class": ViT,
-        "variant": "learnable_position",
-        "plot_title": "ViT Learnable Position",
-        "position_encoding": "absolute",
-    },
-    "row_sinusoidal": {
-        "class": ViTRowSinusoidal,
-        "variant": "row_sinusoidal",
-        "plot_title": "ViT Row-wise Sinusoidal",
-        "position_encoding": "row_sinusoidal",
-    },
-    "col_sinusoidal": {
-        "class": ViTColSinusoidal,
-        "variant": "col_sinusoidal",
-        "plot_title": "ViT Column-wise Sinusoidal",
-        "position_encoding": "col_sinusoidal",
-    },
-    "multiplicative_sinusoidal": {
-        "class": ViTMultiplicativeSinusoidal,
-        "variant": "multiplicative_sinusoidal",
-        "plot_title": "ViT Multiplicative Sinusoidal",
-        "position_encoding": "multiplicative_sinusoidal",
-    },
+_FIXED_GRID = {
+    "row_sinusoidal": ViTRowSinusoidal,
+    "col_sinusoidal": ViTColSinusoidal,
+    "radial_sinusoidal": ViTRadialSinusoidal,
+    "additive_sinusoidal": ViTAdditiveSinusoidal,
+    "multiplicative_sinusoidal": ViTMultiplicativeSinusoidal,
 }
 
 
-COORDINATE_ALIGNED_UNFOLDING_MODEL_CLASSES = {
-    "row_sinusoidal": UNFOLDING_MODEL_CLASSES["row_sinusoidal"],
-    "col_sinusoidal": UNFOLDING_MODEL_CLASSES["col_sinusoidal"],
-    "additive_sinusoidal": {
-        "class": ViTAdditiveSinusoidal,
-        "variant": "additive_sinusoidal",
-        "plot_title": "ViT Additive Sinusoidal",
-        "position_encoding": "additive_sinusoidal",
-    },
-    "multiplicative_sinusoidal": UNFOLDING_MODEL_CLASSES["multiplicative_sinusoidal"],
-    "radial_sinusoidal": {
-        "class": ViTRadialSinusoidal,
-        "variant": "radial_sinusoidal",
-        "plot_title": "ViT Radial Sinusoidal",
-        "position_encoding": "radial_sinusoidal",
-    },
-}
+def _grid(name, title):
+    _vit(name, _FIXED_GRID[name], title, unfolding="normal_row", position_assignment="sequence_slot")
 
 
-UNFOLDING_DISPLAY_NAMES = {
-    "normal_col": "Normal Column",
-    "proper_row": "Proper Row",
-    "proper_col": "Proper Column",
-}
+_grid("row_sinusoidal", "Row-wise Sinusoidal")
+_grid("col_sinusoidal", "Column-wise Sinusoidal")
+_grid("radial_sinusoidal", "Radial Sinusoidal")
+_grid("additive_sinusoidal", "Additive Sinusoidal")
+_vit("additive_sinusoidal_shifted", ViTAdditiveSinusoidalShifted, "Additive Sinusoidal Shifted")
+_grid("multiplicative_sinusoidal", "Multiplicative Sinusoidal")
+_vit("multiplicative_sinusoidal_shifted", ViTMultiplicativeSinusoidalShifted, "Multiplicative Sinusoidal Shifted")
+
+# Full-index baselines are different from the single-axis ablations above.
+for axis, label in (("row", "Row"), ("col", "Column")):
+    order = f"normal_{axis}"
+    _vit(
+        f"{axis}_major_sinusoidal_1d", ViTSequenceSinusoidal, f"{label}-major 1D Sinusoidal",
+        config={"unfolding": order}, position_encoding="sinusoidal_1d",
+        unfolding=order, position_assignment="sequence_slot", positional_parameters_trainable=False,
+        position_index_base=0, sinusoidal_base=10000.0, cls_position_encoding="zero",
+    )
 
 
-def make_unfolding_model_builder(model_class, unfolding):
-    def build_model(args):
-        model_config = build_vit_model_config_with_unfolding(args, unfolding)
-        return model_class(**model_config), model_config
+def _unfoldings(classes, *, aligned):
+    orders = {
+        "normal_row": "Normal Row", "normal_col": "Normal Column",
+        "proper_row": "Proper Row", "proper_col": "Proper Column",
+    }
+    for order, label in orders.items():
+        if not aligned and order == "normal_row":
+            continue  # Already registered under the original model name.
+        for suffix, cls in classes.items():
+            base = EXPERIMENT_REGISTRY[f"vit_{suffix}"]
+            name = f"{order}_{suffix}"
+            title = f"{label} {base.plot_title_prefix.removeprefix('ViT ')}"
+            config = {"unfolding": order}
+            if aligned:
+                config["position_assignment"] = "coordinate_aligned"
+            _vit(
+                f"ca_{name}" if aligned else name, cls,
+                f"Coordinate-Aligned {title}" if aligned else title,
+                variant=f"coordinate_aligned_{name}" if aligned else name,
+                config=config, position_encoding=base.extra_summary_fields["position_encoding"],
+                unfolding=order, position_assignment=config.get("position_assignment", "sequence_slot"),
+            )
 
-    return build_model
+
+_unfoldings({
+    "baseline": ViTBaseline, "learnable_position": ViT,
+    "row_sinusoidal": ViTRowSinusoidal, "col_sinusoidal": ViTColSinusoidal,
+    "multiplicative_sinusoidal": ViTMultiplicativeSinusoidal,
+}, aligned=False)
+_unfoldings({name: _FIXED_GRID[name] for name in (
+    "row_sinusoidal", "col_sinusoidal", "additive_sinusoidal",
+    "multiplicative_sinusoidal", "radial_sinusoidal",
+)}, aligned=True)
+
+_vit("squared_multiplicative_sinusoidal", ViTSquaredMultiplicativeSinusoidal, "Squared Multiplicative Sinusoidal")
+_vit("squared_multiplicative_sinusoidal_shifted", ViTSquaredMultiplicativeSinusoidalShifted,
+     "Squared Multiplicative Sinusoidal Shifted")
+_vit("normal_col_learnable_multiplicative_sinusoidal", ViTLearnableMultiplicativeSinusoidal,
+     "Normal Column Learnable + Multiplicative Sinusoidal", config={"unfolding": "normal_col"},
+     position_encoding="learnable_plus_multiplicative_sinusoidal", unfolding="normal_col")
+
+# Fusion heads and their two encoder conventions.
+_vit("row_col_latent_fusion", ViTRowColLatentFusion, "Row/Column Latent Fusion",
+     fusion="concat_mlp", unfolding="normal_row")
+for scheme, head, label in (
+    ("axis", "direct", "Axis Direct"),
+    ("full_index", "mlp", "Full-Index MLP"),
+    ("full_index", "direct", "Full-Index Direct"),
+):
+    _vit(
+        f"row_col_{scheme}_{head}_fusion", ViTRowColFusionAblation, f"Row/Column {label} Fusion",
+        config={"encoder_scheme": scheme, "fusion_head": head},
+        position_encoding="row_col_axis" if scheme == "axis" else "full_index_sequence",
+        fusion=f"concat_{head}", encoder_scheme=scheme, row_unfolding="normal_row",
+        col_unfolding="normal_row" if scheme == "axis" else "normal_col",
+    )
+
+_vit("row_col_mean_fusion", ViTRowColMeanFusion, "Row/Column Mean Fusion",
+     fusion="mean", unfolding="normal_row")
+_vit("row_col_mean_mlp_fusion", ViTRowColMeanMLPFusion, "Row/Column Mean MLP Fusion",
+     fusion="mean_mlp", unfolding="normal_row")
+_vit("row_col_cross_attention_fusion", ViTRowColCrossAttentionFusion,
+     "Row/Column Cross-Attention Fusion", fusion="bidirectional_cross_attention", unfolding="normal_row")
+_vit("row_col_cross_attention_mlp_head_fusion", ViTRowColCrossAttentionMLPHeadFusion,
+     "Row/Column Cross-Attention MLP-Head Fusion",
+     fusion="bidirectional_cross_attention_mlp_head", unfolding="normal_row")
+_vit("rope_2d", ViTRoPE2D, "RoPE 2D")
 
 
-def make_coordinate_aligned_unfolding_model_builder(model_class, unfolding):
-    def build_model(args):
-        model_config = build_vit_fixed_pe_config(
-            args,
-            unfolding,
-            position_assignment="coordinate_aligned",
-        )
-        return model_class(**model_config), model_config
-
-    return build_model
-
-
-def build_vit_family_dataloaders(args):
-    if args.dataset == "cifar10":
-        return build_vit_dataloaders(
-            data_dir=args.data_dir,
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            split_seed=args.split_seed,
-            val_ratio=args.val_ratio,
-        )
-    if args.dataset == "cifar100":
-        return build_cifar100_vit_dataloaders(
-            data_dir=args.data_dir,
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            split_seed=args.split_seed,
-            val_ratio=args.val_ratio,
-        )
-    if args.dataset == "synthetic_orientation":
-        return build_synthetic_orientation_dataloaders(
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            train_size=args.synthetic_train_size,
-            val_size=args.synthetic_val_size,
-            test_size=args.synthetic_test_size,
-            image_size=get_dataset_image_size(args),
-            line_width=args.synthetic_line_width,
-            noise_std=args.synthetic_noise_std,
-            max_stripes=args.synthetic_max_stripes,
-        )
-    if args.dataset == "synthetic_orientation_clean":
-        return build_synthetic_orientation_clean_dataloaders(
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            train_size=args.synthetic_train_size,
-            val_size=args.synthetic_val_size,
-            test_size=args.synthetic_test_size,
-            image_size=get_dataset_image_size(args),
-            line_width=args.synthetic_line_width,
-            noise_std=args.synthetic_noise_std,
-            max_stripes=args.synthetic_max_stripes,
-        )
-    if args.dataset == "synthetic_orientation_hard":
-        return build_synthetic_orientation_hard_dataloaders(
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            train_size=args.synthetic_train_size,
-            val_size=args.synthetic_val_size,
-            test_size=args.synthetic_test_size,
-            image_size=get_dataset_image_size(args),
-            line_width=args.synthetic_line_width,
-            noise_std=args.synthetic_noise_std,
-            max_stripes=args.synthetic_max_stripes,
-        )
-    if args.dataset == "synthetic_row_code":
-        return build_synthetic_row_code_dataloaders(
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            train_size=args.synthetic_train_size,
-            val_size=args.synthetic_val_size,
-            test_size=args.synthetic_test_size,
-            image_size=get_dataset_image_size(args),
-            noise_std=args.synthetic_noise_std,
-        )
-    if args.dataset == "synthetic_col_code":
-        return build_synthetic_col_code_dataloaders(
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            train_size=args.synthetic_train_size,
-            val_size=args.synthetic_val_size,
-            test_size=args.synthetic_test_size,
-            image_size=get_dataset_image_size(args),
-            noise_std=args.synthetic_noise_std,
-        )
-    if args.dataset == "cadb_orientation":
-        return build_cadb_orientation_dataloaders(
-            cadb_root=args.cadb_root or (args.data_dir / "CADB_Dataset"),
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            val_ratio=args.val_ratio,
-            test_ratio=args.cadb_test_ratio,
-            image_size=get_dataset_image_size(args),
-            label_mode=args.cadb_label_mode,
-            balance_mode=args.cadb_balance_mode,
-            use_imagenet_norm=True,
-        )
-    if args.dataset == "cadb_scene":
-        return build_cadb_scene_dataloaders(
-            cadb_root=args.cadb_root or (args.data_dir / "CADB_Dataset"),
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            val_ratio=args.val_ratio,
-            test_ratio=args.cadb_test_ratio,
-            image_size=get_dataset_image_size(args),
-            use_imagenet_norm=True,
-        )
-    if args.dataset == "cadb_elements":
-        return build_cadb_elements_multilabel_dataloaders(
-            cadb_root=args.cadb_root or (args.data_dir / "CADB_Dataset"),
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            val_ratio=args.val_ratio,
-            image_size=get_dataset_image_size(args),
-            use_imagenet_norm=True,
-        )
-    raise ValueError(f"Unsupported dataset for ViT family: {args.dataset}")
+# Compatibility for existing direct imports. New code should use the catalogue.
+build_vit_learnable_position_model = EXPERIMENT_REGISTRY["vit_learnable_position"].build_model
+build_vit_baseline_model = EXPERIMENT_REGISTRY["vit_baseline"].build_model
+build_vit_rope_model = EXPERIMENT_REGISTRY["vit_rope"].build_model
+build_vit_rope_2d_model = EXPERIMENT_REGISTRY["vit_rope_2d"].build_model
+build_vit_row_sinusoidal_model = EXPERIMENT_REGISTRY["vit_row_sinusoidal"].build_model
+build_vit_col_sinusoidal_model = EXPERIMENT_REGISTRY["vit_col_sinusoidal"].build_model
+build_vit_radial_sinusoidal_model = EXPERIMENT_REGISTRY["vit_radial_sinusoidal"].build_model
+build_vit_additive_sinusoidal_model = EXPERIMENT_REGISTRY["vit_additive_sinusoidal"].build_model
+build_vit_additive_sinusoidal_shifted_model = EXPERIMENT_REGISTRY["vit_additive_sinusoidal_shifted"].build_model
+build_vit_multiplicative_sinusoidal_model = EXPERIMENT_REGISTRY["vit_multiplicative_sinusoidal"].build_model
+build_vit_multiplicative_sinusoidal_shifted_model = EXPERIMENT_REGISTRY["vit_multiplicative_sinusoidal_shifted"].build_model
+build_vit_squared_multiplicative_sinusoidal_model = EXPERIMENT_REGISTRY["vit_squared_multiplicative_sinusoidal"].build_model
+build_vit_squared_multiplicative_sinusoidal_shifted_model = EXPERIMENT_REGISTRY["vit_squared_multiplicative_sinusoidal_shifted"].build_model
+build_vit_normal_col_learnable_multiplicative_sinusoidal_model = EXPERIMENT_REGISTRY["vit_normal_col_learnable_multiplicative_sinusoidal"].build_model
+build_vit_row_col_latent_fusion_model = EXPERIMENT_REGISTRY["vit_row_col_latent_fusion"].build_model
+build_vit_row_col_mean_fusion_model = EXPERIMENT_REGISTRY["vit_row_col_mean_fusion"].build_model
+build_vit_row_col_mean_mlp_fusion_model = EXPERIMENT_REGISTRY["vit_row_col_mean_mlp_fusion"].build_model
+build_vit_row_col_cross_attention_fusion_model = EXPERIMENT_REGISTRY["vit_row_col_cross_attention_fusion"].build_model
+build_vit_row_col_cross_attention_mlp_head_fusion_model = EXPERIMENT_REGISTRY["vit_row_col_cross_attention_mlp_head_fusion"].build_model
 
 
 def build_resnet18_model(weights_name, num_classes=10):
@@ -520,592 +279,6 @@ def build_resnet18_imagenet_model(args):
     return model, model_config
 
 
-def build_resnet18_scratch_dataloaders(args):
-    image_size = get_dataset_image_size(args)
-    if args.dataset == "cifar10":
-        return build_resnet_dataloaders(
-            data_dir=args.data_dir,
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            split_seed=args.split_seed,
-            val_ratio=args.val_ratio,
-            image_size=image_size,
-            use_imagenet_norm=False,
-        )
-    if args.dataset == "cifar100":
-        return build_cifar100_resnet_dataloaders(
-            data_dir=args.data_dir,
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            split_seed=args.split_seed,
-            val_ratio=args.val_ratio,
-            image_size=image_size,
-            use_imagenet_norm=False,
-        )
-    if args.dataset == "synthetic_orientation":
-        return build_synthetic_orientation_dataloaders(
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            train_size=args.synthetic_train_size,
-            val_size=args.synthetic_val_size,
-            test_size=args.synthetic_test_size,
-            image_size=image_size,
-            line_width=args.synthetic_line_width,
-            noise_std=args.synthetic_noise_std,
-            max_stripes=args.synthetic_max_stripes,
-        )
-    if args.dataset == "synthetic_orientation_clean":
-        return build_synthetic_orientation_clean_dataloaders(
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            train_size=args.synthetic_train_size,
-            val_size=args.synthetic_val_size,
-            test_size=args.synthetic_test_size,
-            image_size=image_size,
-            line_width=args.synthetic_line_width,
-            noise_std=args.synthetic_noise_std,
-            max_stripes=args.synthetic_max_stripes,
-        )
-    if args.dataset == "synthetic_orientation_hard":
-        return build_synthetic_orientation_hard_dataloaders(
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            train_size=args.synthetic_train_size,
-            val_size=args.synthetic_val_size,
-            test_size=args.synthetic_test_size,
-            image_size=image_size,
-            line_width=args.synthetic_line_width,
-            noise_std=args.synthetic_noise_std,
-            max_stripes=args.synthetic_max_stripes,
-        )
-    if args.dataset == "synthetic_row_code":
-        return build_synthetic_row_code_dataloaders(
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            train_size=args.synthetic_train_size,
-            val_size=args.synthetic_val_size,
-            test_size=args.synthetic_test_size,
-            image_size=image_size,
-            noise_std=args.synthetic_noise_std,
-        )
-    if args.dataset == "synthetic_col_code":
-        return build_synthetic_col_code_dataloaders(
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            train_size=args.synthetic_train_size,
-            val_size=args.synthetic_val_size,
-            test_size=args.synthetic_test_size,
-            image_size=image_size,
-            noise_std=args.synthetic_noise_std,
-        )
-    if args.dataset == "cadb_orientation":
-        return build_cadb_orientation_dataloaders(
-            cadb_root=args.cadb_root or (args.data_dir / "CADB_Dataset"),
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            val_ratio=args.val_ratio,
-            test_ratio=args.cadb_test_ratio,
-            image_size=image_size,
-            label_mode=args.cadb_label_mode,
-            balance_mode=args.cadb_balance_mode,
-            use_imagenet_norm=False,
-        )
-    if args.dataset == "cadb_scene":
-        return build_cadb_scene_dataloaders(
-            cadb_root=args.cadb_root or (args.data_dir / "CADB_Dataset"),
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            val_ratio=args.val_ratio,
-            test_ratio=args.cadb_test_ratio,
-            image_size=image_size,
-            use_imagenet_norm=False,
-        )
-    if args.dataset == "cadb_elements":
-        return build_cadb_elements_multilabel_dataloaders(
-            cadb_root=args.cadb_root or (args.data_dir / "CADB_Dataset"),
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            val_ratio=args.val_ratio,
-            image_size=image_size,
-            use_imagenet_norm=False,
-        )
-    raise ValueError(f"Unsupported dataset for ResNet18 scratch: {args.dataset}")
-
-
-def build_resnet18_imagenet_dataloaders(args):
-    image_size = args.image_size or 224
-    if args.dataset == "cifar100":
-        return build_cifar100_resnet_dataloaders(
-            data_dir=args.data_dir,
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            split_seed=args.split_seed,
-            val_ratio=args.val_ratio,
-            image_size=image_size,
-            use_imagenet_norm=True,
-        )
-    if args.dataset == "cadb_orientation":
-        return build_cadb_orientation_dataloaders(
-            cadb_root=args.cadb_root or (args.data_dir / "CADB_Dataset"),
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            val_ratio=args.val_ratio,
-            test_ratio=args.cadb_test_ratio,
-            image_size=image_size,
-            label_mode=args.cadb_label_mode,
-            balance_mode=args.cadb_balance_mode,
-            use_imagenet_norm=True,
-        )
-    if args.dataset == "cadb_scene":
-        return build_cadb_scene_dataloaders(
-            cadb_root=args.cadb_root or (args.data_dir / "CADB_Dataset"),
-            batch_size=args.batch_size,
-            train_subset=args.train_subset,
-            val_subset=args.val_subset,
-            test_subset=args.test_subset,
-            num_workers=args.num_workers,
-            seed=args.seed,
-            val_ratio=args.val_ratio,
-            test_ratio=args.cadb_test_ratio,
-            image_size=image_size,
-            use_imagenet_norm=True,
-        )
-    if args.dataset == "cadb_elements":
-        raise ValueError("resnet18_imagenet is not enabled for the CADB multi-label elements task yet.")
-    if args.dataset in {"synthetic_orientation", "synthetic_orientation_clean", "synthetic_orientation_hard", "synthetic_row_code", "synthetic_col_code"}:
-        raise ValueError("resnet18_imagenet currently supports only cifar10, cadb_orientation, and cadb_scene.")
-    if args.dataset != "cifar10":
-        raise ValueError(
-            "resnet18_imagenet currently supports only cifar10, cifar100, "
-            "cadb_orientation, and cadb_scene."
-        )
-    return build_resnet_dataloaders(
-        data_dir=args.data_dir,
-        batch_size=args.batch_size,
-        train_subset=args.train_subset,
-        val_subset=args.val_subset,
-        test_subset=args.test_subset,
-        num_workers=args.num_workers,
-        seed=args.seed,
-        split_seed=args.split_seed,
-        val_ratio=args.val_ratio,
-        image_size=image_size,
-        use_imagenet_norm=True,
-    )
-
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_baseline",
-        architecture="vit",
-        variant="baseline",
-        plot_title_prefix="ViT Baseline (No Pos)",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_baseline_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={"position_encoding": "none", "unfolding": "normal_row"},
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_learnable_position",
-        architecture="vit",
-        variant="learnable_position",
-        plot_title_prefix="ViT Learnable Position",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_learnable_position_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={"position_encoding": "absolute", "unfolding": "normal_row"},
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_rope",
-        architecture="vit",
-        variant="rope",
-        plot_title_prefix="ViT RoPE",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_rope_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={"position_encoding": "rope"},
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_row_sinusoidal",
-        architecture="vit",
-        variant="row_sinusoidal",
-        plot_title_prefix="ViT Row-wise Sinusoidal",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_row_sinusoidal_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "row_sinusoidal",
-            "unfolding": "normal_row",
-            "position_assignment": "sequence_slot",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_col_sinusoidal",
-        architecture="vit",
-        variant="col_sinusoidal",
-        plot_title_prefix="ViT Column-wise Sinusoidal",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_col_sinusoidal_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "col_sinusoidal",
-            "unfolding": "normal_row",
-            "position_assignment": "sequence_slot",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_radial_sinusoidal",
-        architecture="vit",
-        variant="radial_sinusoidal",
-        plot_title_prefix="ViT Radial Sinusoidal",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_radial_sinusoidal_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "radial_sinusoidal",
-            "unfolding": "normal_row",
-            "position_assignment": "sequence_slot",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_additive_sinusoidal",
-        architecture="vit",
-        variant="additive_sinusoidal",
-        plot_title_prefix="ViT Additive Sinusoidal",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_additive_sinusoidal_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "additive_sinusoidal",
-            "unfolding": "normal_row",
-            "position_assignment": "sequence_slot",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_additive_sinusoidal_shifted",
-        architecture="vit",
-        variant="additive_sinusoidal_shifted",
-        plot_title_prefix="ViT Additive Sinusoidal Shifted",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_additive_sinusoidal_shifted_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={"position_encoding": "additive_sinusoidal_shifted"},
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_multiplicative_sinusoidal",
-        architecture="vit",
-        variant="multiplicative_sinusoidal",
-        plot_title_prefix="ViT Multiplicative Sinusoidal",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_multiplicative_sinusoidal_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "multiplicative_sinusoidal",
-            "unfolding": "normal_row",
-            "position_assignment": "sequence_slot",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_multiplicative_sinusoidal_shifted",
-        architecture="vit",
-        variant="multiplicative_sinusoidal_shifted",
-        plot_title_prefix="ViT Multiplicative Sinusoidal Shifted",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_multiplicative_sinusoidal_shifted_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={"position_encoding": "multiplicative_sinusoidal_shifted"},
-    )
-)
-
-for order_name, unfolding_name in (("row", "normal_row"), ("col", "normal_col")):
-    register_experiment(
-        ExperimentSpec(
-            model_name=f"vit_{order_name}_major_sinusoidal_1d",
-            architecture="vit",
-            variant=f"{order_name}_major_sinusoidal_1d",
-            plot_title_prefix=f"ViT {'Row' if order_name == 'row' else 'Column'}-major 1D Sinusoidal",
-            defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-            build_model=make_unfolding_model_builder(ViTSequenceSinusoidal, unfolding_name),
-            build_dataloaders=build_vit_family_dataloaders,
-            extra_summary_fields={
-                "position_encoding": "sinusoidal_1d",
-                "unfolding": unfolding_name,
-                "position_assignment": "sequence_slot",
-                "positional_parameters_trainable": False,
-                "position_index_base": 0,
-                "sinusoidal_base": 10000.0,
-                "cls_position_encoding": "zero",
-            },
-        )
-    )
-
-
-for unfolding_name, unfolding_display_name in UNFOLDING_DISPLAY_NAMES.items():
-    for model_suffix, model_info in UNFOLDING_MODEL_CLASSES.items():
-        register_experiment(
-            ExperimentSpec(
-                model_name=f"vit_{unfolding_name}_{model_suffix}",
-                architecture="vit",
-                variant=f"{unfolding_name}_{model_info['variant']}",
-                plot_title_prefix=model_info["plot_title"].replace(
-                    "ViT ", f"ViT {unfolding_display_name} ", 1
-                ),
-                defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-                build_model=make_unfolding_model_builder(model_info["class"], unfolding_name),
-                build_dataloaders=build_vit_family_dataloaders,
-                extra_summary_fields={
-                    "position_encoding": model_info["position_encoding"],
-                    "unfolding": unfolding_name,
-                    "position_assignment": "sequence_slot",
-                },
-            )
-        )
-
-
-for unfolding_name in ("normal_row", "normal_col", "proper_row", "proper_col"):
-    unfolding_display_name = {
-        "normal_row": "Normal Row",
-        "normal_col": "Normal Column",
-        "proper_row": "Proper Row",
-        "proper_col": "Proper Column",
-    }[unfolding_name]
-    for model_suffix, model_info in COORDINATE_ALIGNED_UNFOLDING_MODEL_CLASSES.items():
-        register_experiment(
-            ExperimentSpec(
-                model_name=f"vit_ca_{unfolding_name}_{model_suffix}",
-                architecture="vit",
-                variant=f"coordinate_aligned_{unfolding_name}_{model_info['variant']}",
-                plot_title_prefix=model_info["plot_title"].replace(
-                    "ViT ", f"ViT Coordinate-Aligned {unfolding_display_name} ", 1
-                ),
-                defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-                build_model=make_coordinate_aligned_unfolding_model_builder(
-                    model_info["class"], unfolding_name
-                ),
-                build_dataloaders=build_vit_family_dataloaders,
-                extra_summary_fields={
-                    "position_encoding": model_info["position_encoding"],
-                    "unfolding": unfolding_name,
-                    "position_assignment": "coordinate_aligned",
-                },
-            )
-        )
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_squared_multiplicative_sinusoidal",
-        architecture="vit",
-        variant="squared_multiplicative_sinusoidal",
-        plot_title_prefix="ViT Squared Multiplicative Sinusoidal",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_squared_multiplicative_sinusoidal_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={"position_encoding": "squared_multiplicative_sinusoidal"},
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_squared_multiplicative_sinusoidal_shifted",
-        architecture="vit",
-        variant="squared_multiplicative_sinusoidal_shifted",
-        plot_title_prefix="ViT Squared Multiplicative Sinusoidal Shifted",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_squared_multiplicative_sinusoidal_shifted_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={"position_encoding": "squared_multiplicative_sinusoidal_shifted"},
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_normal_col_learnable_multiplicative_sinusoidal",
-        architecture="vit",
-        variant="normal_col_learnable_multiplicative_sinusoidal",
-        plot_title_prefix="ViT Normal Column Learnable + Multiplicative Sinusoidal",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_normal_col_learnable_multiplicative_sinusoidal_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "learnable_plus_multiplicative_sinusoidal",
-            "unfolding": "normal_col",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_row_col_latent_fusion",
-        architecture="vit",
-        variant="row_col_latent_fusion",
-        plot_title_prefix="ViT Row/Column Latent Fusion",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_row_col_latent_fusion_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "row_col_latent_fusion",
-            "fusion": "concat_mlp",
-            "unfolding": "normal_row",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_row_col_mean_fusion",
-        architecture="vit",
-        variant="row_col_mean_fusion",
-        plot_title_prefix="ViT Row/Column Mean Fusion",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_row_col_mean_fusion_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "row_col_mean_fusion",
-            "fusion": "mean",
-            "unfolding": "normal_row",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_row_col_mean_mlp_fusion",
-        architecture="vit",
-        variant="row_col_mean_mlp_fusion",
-        plot_title_prefix="ViT Row/Column Mean MLP Fusion",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_row_col_mean_mlp_fusion_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "row_col_mean_mlp_fusion",
-            "fusion": "mean_mlp",
-            "unfolding": "normal_row",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_row_col_cross_attention_fusion",
-        architecture="vit",
-        variant="row_col_cross_attention_fusion",
-        plot_title_prefix="ViT Row/Column Cross-Attention Fusion",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_row_col_cross_attention_fusion_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "row_col_cross_attention_fusion",
-            "fusion": "bidirectional_cross_attention",
-            "unfolding": "normal_row",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_row_col_cross_attention_mlp_head_fusion",
-        architecture="vit",
-        variant="row_col_cross_attention_mlp_head_fusion",
-        plot_title_prefix="ViT Row/Column Cross-Attention MLP-Head Fusion",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_row_col_cross_attention_mlp_head_fusion_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={
-            "position_encoding": "row_col_cross_attention_mlp_head_fusion",
-            "fusion": "bidirectional_cross_attention_mlp_head",
-            "unfolding": "normal_row",
-        },
-    )
-)
-
-register_experiment(
-    ExperimentSpec(
-        model_name="vit_rope_2d",
-        architecture="vit",
-        variant="rope_2d",
-        plot_title_prefix="ViT RoPE 2D",
-        defaults={"batch_size": 128, "lr": 3e-4, "weight_decay": 0.05},
-        build_model=build_vit_rope_2d_model,
-        build_dataloaders=build_vit_family_dataloaders,
-        extra_summary_fields={"position_encoding": "rope_2d"},
-    )
-)
-
 register_experiment(
     ExperimentSpec(
         model_name="resnet18_scratch",
@@ -1132,15 +305,11 @@ register_experiment(
     )
 )
 
-
 def resolve_experiment(args):
     spec = EXPERIMENT_REGISTRY[args.model]
-    if args.batch_size is None:
-        args.batch_size = spec.defaults["batch_size"]
-    if args.lr is None:
-        args.lr = spec.defaults["lr"]
-    if args.weight_decay is None:
-        args.weight_decay = spec.defaults["weight_decay"]
+    for key, value in spec.defaults.items():
+        if getattr(args, key) is None:
+            setattr(args, key, value)
     return spec
 
 

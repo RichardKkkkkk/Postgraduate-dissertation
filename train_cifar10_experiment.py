@@ -7,8 +7,8 @@ import torch.nn as nn
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 
 from datasets.cifar10_data import get_class_names
+from experiment_options import add_training_options
 from experiment_utils import (
-    EARLY_STOPPING_METRICS,
     evaluate,
     evaluate_with_details,
     get_device,
@@ -27,7 +27,6 @@ from experiment_utils import (
 )
 from models.registry import (
     EXPERIMENT_REGISTRY,
-    SUPPORTED_DATASETS,
     build_selected_experiment,
     get_dataset_display_name,
     resolve_experiment,
@@ -43,29 +42,9 @@ def make_run_name(model_name):
 def parse_args():
     parser = argparse.ArgumentParser(description="Unified vision experiment runner.")
     parser.add_argument("--model", choices=tuple(EXPERIMENT_REGISTRY.keys()), required=True)
-    parser.add_argument("--data-dir", type=Path, default=Path("data"))
-    parser.add_argument("--dataset", choices=SUPPORTED_DATASETS, default="cifar10")
-    parser.add_argument("--results-dir", type=Path, default=Path("results"))
-    parser.add_argument("--checkpoint-dir", type=Path, default=Path("checkpoints"))
-    parser.add_argument("--experiment-name", type=str, default=None)
-    parser.add_argument("--run-name", type=str, default=None)
-    parser.add_argument("--epochs", type=int, default=5, help="Number of training epochs.")
-    parser.add_argument("--batch-size", type=int, default=None)
-    parser.add_argument("--lr", type=float, default=None)
-    parser.add_argument("--weight-decay", type=float, default=None)
-    parser.add_argument("--train-subset", type=int, default=None)
-    parser.add_argument("--val-subset", type=int, default=None)
-    parser.add_argument("--test-subset", type=int, default=None)
-    parser.add_argument("--val-ratio", type=float, default=0.1)
-    parser.add_argument("--num-workers", type=int, default=2)
+    add_training_options(parser)
+    parser.add_argument("--run-name")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument(
-        "--split-seed",
-        type=int,
-        default=None,
-        help="Optional fixed seed for a CIFAR train/validation split. Defaults to --seed.",
-    )
-    parser.add_argument("--image-size", type=int, default=None)
     parser.add_argument("--cadb-root", type=Path, default=None)
     parser.add_argument("--cadb-test-ratio", type=float, default=0.2)
     parser.add_argument(
@@ -84,22 +63,6 @@ def parse_args():
     parser.add_argument("--synthetic-line-width", type=int, default=3)
     parser.add_argument("--synthetic-noise-std", type=float, default=0.08)
     parser.add_argument("--synthetic-max-stripes", type=int, default=4)
-    parser.add_argument("--embedding-dropout", type=float, default=0.0)
-    parser.add_argument("--attention-dropout", type=float, default=0.0)
-    parser.add_argument("--projection-dropout", type=float, default=0.0)
-    parser.add_argument("--mlp-dropout", type=float, default=0.0)
-    parser.add_argument("--rope-base", type=float, default=10000.0)
-    parser.add_argument("--early-stopping-patience", type=int, default=None)
-    parser.add_argument("--early-stopping-min-delta", type=float, default=0.0)
-    parser.add_argument("--lr-plateau-patience", type=int, default=5)
-    parser.add_argument("--lr-plateau-factor", type=float, default=0.5)
-    parser.add_argument("--lr-plateau-min-lr", type=float, default=1e-6)
-    parser.add_argument(
-        "--early-stopping-metric",
-        type=str,
-        choices=EARLY_STOPPING_METRICS,
-        default="val_acc",
-    )
     return parser.parse_args()
 
 

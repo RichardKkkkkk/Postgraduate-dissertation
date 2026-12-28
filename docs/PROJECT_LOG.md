@@ -1,10 +1,100 @@
 # 项目日志
 
+## 2026-12-27 · 结果核查与位置干预
+
+- [研究复盘](RESEARCH_AUDIT.md) / [English audit](en/RESEARCH_AUDIT.md)：41 项单测通过，630 次选模与权重核对完成。旧报告的 CIFAR-100 参数量、旧学习率图和顶层 epoch 风险见复盘。
+- CIFAR-10/100、SVHN、DTD、EuroSAT、PCam，seed 42–46：六方法和可用对照共 300 个已有权重，仅验证集改变 patch 分配，原位置准确率全部吻合。EuroSAT 上两种 shifted 相比 Learnable 的 Highway/River 互判差距在打乱后缩小。旧测试数据只读已有表。未训练或覆盖历史记录。
+- 下一步与导师核对 PCam 归档哈希和 1D 索引，优先独立复现 EuroSAT。五份新 CSV 在 `results/reports/research_audit_20261227/`。
+
+## 英文文档
+
+- 新增 [英文首页](../README.en.md) 和 `docs/en/` 下八份独立文档。历史记录按主题精编，保留实验来源、配对区间及已知限制。
+- 后续实验结果变化时同步维护中英文实验导航和回顾。此次未更改模型、训练脚本或实验产物。
+
+## 接口整理与实验索引
+
+- 入口见 [README](../README.md)，研究结果和权重按 [实验导航](EXPERIMENT_GUIDE.md) 查找。旧首页保留在 README_HISTORY.md；早期八模型计划不代表当前六方法比较。
+- 拆分数据集路由与模型注册；合并固定位置表的编码器前向及 CLI 公共选项。训练命令保留历史默认值，ViT 拒绝不受支持的输入尺寸。
+- 本机索引：630 份摘要、631 个权重，额外文件为缺摘要的旧 smoke。未移动或删除实验产物。
+- 61 项注册顺序、配置和元数据对齐；59 个 ViT × 两种输入的固定随机种子输出与整理前一致。583 份非 smoke、非 diagnostic 权重严格加载通过，已有 41 项测试通过。未训练、未重新评估测试集。
+- 下一步：明确 PCam 复核范围及跨数据集名单；不要在确认前扩展训练矩阵。
+
+## 2026-10-20 SVHN dataset integration
+
+- Added `datasets/svhn_data.py` and registered `svhn` as a 10-class, 32×32 RGB
+  dataset for the shared ViT and ResNet interfaces.
+- The official train split is deterministically divided into train/validation;
+  the official test split remains the final holdout and the optional `extra`
+  split is excluded.
+- SVHN uses fixed dataset statistics, random crop with padding4 and no horizontal
+  flip. Explicit digit class names keep shared per-class reporting at 10 classes.
+- Added `scipy==1.16.1`, which Torchvision requires for the SVHN MATLAB files,
+  and added registration, classifier-output, transform and fixed-split tests.
+- All 20 unit tests pass; `python -m models.vit_axis_sinusoidal` and
+  `python -m models.vit` pass. The real-data smoke test was not completed because
+  the official Stanford download source progressed too slowly; no performance
+  result was produced.
+- Prespecified next run: nine core PE conditions (no PE, learnable, row, column,
+  additive, shifted additive, multiplicative, shifted multiplicative and radial)
+  on SVHN, seeds42--46, formal lr3e-4 selected-checkpoint-only protocol,
+  experiment `svhn_core_pe_9models_5seeds_lr3e4` (45 runs).
+- The 45-run sweep was launched in a persistent background terminal session.
+  It started with `vit_baseline`, seed42, and is currently downloading the
+  official SVHN training split. Live output is mirrored to
+  `results/svhn_core_pe_9models_5seeds_lr3e4/logs/sweep.session.log`.
+
+## 2026-10-07 Supervisor-requested Figure 6/7 comparisons
+
+- Read current thesis captions: Figures 6/7 show core PE and shifted/unshifted
+  validation accuracy. Added new row-major/column-major sequence-index PE to
+  each original model group, retaining original axis baselines.
+- `tools/plot_sequence_pe_thesis_comparison.py` validates common dataset,
+  training and backbone config across 11 models × seeds 42–46 (55 runs), then
+  reuses established plotting style and pointwise five-seed 95% t CI aggregation.
+- Output: experiment `reports/thesis_figures_6_7_comparison/`, with accuracy and
+  loss PNG/PDF, epoch source CSV, selected-checkpoint test tables, source manifest.
+- Test accuracy means: learnable 78.602%, shifted multiplicative 78.082%, new
+  column-major 77.846%, new row-major 76.760%. These are mean comparisons only,
+  not claims of statistical significance. No training, raw result or DOCX edits.
+- Visually checked all four rendered plots. Next: send supervisor comparison
+  figures and selected-test table, with the five-seed/common-epoch caption.
+
+## 2026-10-06 Sequence PE epoch curves
+
+- Added `--include-axis-baselines` to compare the two new models against original
+  `vit_row_sinusoidal` and `vit_col_sinusoidal`, using seeds 42–46 from the final
+  CIFAR-10 sweep. Shared dataset/training/backbone config checks passed for all
+  20 runs. New comparison is in `reports/epoch_comparison_with_axis/`, preserving
+  the two-model figure. Original row/column common endpoints are epochs 47/51.
+
+- CIFAR-10 row-major/column-major fixed 1D sinusoidal PE sweep completed: seeds
+  42–46 for both models, 10/10 summaries, monitor configuration issues empty.
+- Generated training/validation accuracy and loss curves using
+  `tools/plot_sequence_sinusoidal_curves.py`. Artifacts are under the experiment's
+  `reports/epoch_comparison/`: 300 dpi PNG, vector PDF, source aggregate CSV and manifest.
+- Five-seed pointwise mean ± 95% t CI, with no smoothing or padding. Row-major
+  stops at common epoch 48 and column-major at 49. Individual runs can be longer.
+- README's previous 'formal runs pending' status was stale and is now corrected.
+- No training code, raw results or thesis changed. Next: compare the learning
+  curves alongside selected-checkpoint test metrics, not as test rankings.
+
 这个文档记录三件事：
 
 - 最近改了什么
 - 当前知道了什么
 - 下一步该做什么
+
+## 2026-12-25 Checkpoint selection and sweep safeguards
+
+- Legacy summary headers could describe a macro-F1 peak instead of the selected
+  checkpoint. New summaries separate peaks from selection; seed reports read
+  selected validation accuracy even for old files. No old results were edited.
+- Shared the evaluation path, vectorised the single-label confusion matrix and
+  scoped resume checks to matching, complete runs. Explicit report lookups
+  no longer fall back to an unrelated experiment.
+- Smoke: synthetic_orientation, vit_learnable_position, seed 42, two epochs,
+  24/16/16 samples, val_loss selection. Epoch 1 was restored, the second
+  invocation reused it and the macro-F1-only seed summary completed.
 
 ## 2026-06-30 项目收束
 
@@ -1242,6 +1332,81 @@ Initial interpretation:
 - Full-page rendering was attempted but remains unavailable because
   LibreOffice/`soffice` is not installed. No final pagination claim is made.
 
+## 2026-10-25 Full-index row/column fusion ablation queued
+
+- Audited the historical fusion implementations. Their row and column encoders
+  both use `normal_row` patch order, but inject `S(r)` and `S(c)` respectively.
+  The proposed full-index pair instead uses row-major `S(r*Nc+c)` and
+  column-major `S(c*Nr+r)`; this changes patch-to-PE assignment as well as
+  sequence order.
+- Added three isolated registry models: axis PE plus direct linear prediction,
+  full-index PE plus the historical concat MLP, and full-index PE plus direct
+  linear prediction. The old axis PE plus MLP model supplies the fourth 2×2
+  cell from five existing formal CIFAR-10 summaries.
+- All 26 unit tests and both model module checks pass. Each new model completed
+  a one-epoch CPU pipeline smoke run with a validation-selected checkpoint and
+  one test evaluation. The smoke runs are not comparative evidence.
+- Scheduled `ViT-Fusion-After-SVHN-20261025` to wait for all 45 SVHN summaries,
+  then run the 15 new CIFAR-10 fusion conditions with seeds 42--46, fixed split
+  seed 42, 100 epochs, batch size 128, learning rate 3e-4 and the existing
+  selected-checkpoint-only protocol. Results will be isolated under
+  `results/cifar10_fusion_full_index_ablation_3models_5seeds_lr3e4/`.
+- The SVHN task also now has a login trigger so that it can resume completed-run
+  skipping after a reboot and user login. At queue registration, 3 of 45 SVHN
+  summaries existed; the fusion task was waiting and using no GPU.
+
+## 2026-10-25 SVHN sweep resumed after second interruption
+
+- The October 24 task saved two formal selected-checkpoint summaries
+  (`vit_baseline` and `vit_learnable_position`, both seed 42) before the
+  `vit_row_sinusoidal` seed-42 process stopped during epoch 30. The training
+  log contains no Python traceback; the child process returned Windows exit
+  status `1073807364`, so the interruption cause is not established.
+- Restarted the existing scheduled task with `--skip-existing`; it explicitly
+  skipped the two completed runs and began `vit_row_sinusoidal` seed 42 again.
+  Progress and errors are captured in the isolated `sweep.task.v3.*` logs.
+- The scheduled task now permits three automatic retries at five-minute
+  intervals if its process exits unsuccessfully; duplicate concurrent
+  instances remain disabled.
+- The CIFAR-10 coordinate-aligned unfolding suite currently has 17 of its 75
+  new summaries. The two fixed full-index sinusoidal models have all ten
+  summaries and passed their monitor gate. No additional GPU suite was started
+  alongside SVHN pending the user's choice of which experiment to run next.
+
+## 2026-10-21 SVHN core PE sweep resumed in Windows Task Scheduler
+
+- The earlier terminal-owned run stopped during the SVHN training-set download;
+  it produced no completed experiment summaries. A plain detached PowerShell
+  process was also terminated when its launching session ended.
+- Registered and started the `ViT-SVHN-CorePE-20261021` Windows scheduled task
+  using `tmp/run_svhn_core_pe_background.ps1`. It runs nine core PE models on
+  SVHN with seeds 42--46, fixed split seed 42, 100 epochs, batch size 128,
+  learning rate 3e-4 and the selected-checkpoint-only test protocol. It skips
+  runs that already have summaries.
+- Both official SVHN train and test files downloaded. The task remained in
+  `Running` state after the launcher exited, and the first training process
+  (`vit_baseline`, seed 42) was active. Logs are under
+  `results/svhn_core_pe_9models_5seeds_lr3e4/logs/`.
+
+### Next action
+
+- Check the scheduled task and summary count as the sweep progresses; after all
+  45 runs complete, validate configs and selected-checkpoint test summaries.
+
+## 2026-10-24 SVHN sweep status and restart
+
+- The original scheduled task had stopped with exit code 1 before completing
+  any formal run. Both SVHN `.mat` files were intact. A separate one-epoch
+  tiny SVHN baseline smoke test completed successfully, including selected
+  checkpoint test evaluation; its artifacts are isolated in
+  `results/svhn_background_diagnostic/`.
+- Updated the task launcher to write unbuffered training output and separate
+  status/error logs, then restarted the same 45-run sweep with
+  `--skip-existing`. The scheduled task is running and the first formal run,
+  `vit_baseline` on seed 42, completed epoch 1 and entered epoch 2.
+- Current progress is 0/45 completed formal summaries. The live log is
+  `results/svhn_core_pe_9models_5seeds_lr3e4/logs/sweep.task.v2.stdout.log`.
+
 ## 2026-10-05 Row/column-major full-index sinusoidal PE
 
 - Fetched origin and ran `git pull --ff-only origin main`: already up to date
@@ -1273,6 +1438,49 @@ Initial interpretation:
   `cifar10_sequence_sinusoidal_2models_5seeds_lr3e4`, prefix `seq1d`.
   Launch logs are under `results/logs/sequence_sinusoidal_20261005.*.log`.
   Completion must be verified from all ten selected-checkpoint summaries.
+- Commit `9637697` was pushed to origin/main. Formal sweep PID 221736 started
+  at 17:34 on 2026-10-05 with the documented configuration.
+- At 18:12, three runs had passed saved-config and selected-test audits; column
+  major seed 43 was training. No stderr errors or configuration mismatches.
+- The app heartbeat API is unavailable on this host. Added a local read-only
+  monitor, `tools/monitor_sequence_sinusoidal.py`, PID 209868, checking every
+  60 seconds. Status is in the experiment's `reports/monitor/status.json`.
+  It checks training/model/data fields, assignment, selected-test protocol and
+  checkpoint existence; a completed 10-run set produces test accuracy/loss/F1
+  mean and 95% t CI plus paired column-minus-row intervals, then exits.
+- Validated CI arithmetic and rejection of an injected learning-rate mismatch
+  in memory. The monitor never changes training, restarts runs or edits source
+  results. It writes local status/logs only and cannot notify this chat itself.
+
+## 2026-08-23 Defence deck narrative revision
+
+### Completed
+
+- Created `thesis/Yikai_Zhao_MSc_Dissertation_Defence_v2.pptx` while preserving
+  the earlier defence deck.
+- Rebuilt the opening argument as field context -> architectural pain point ->
+  learned/fixed trade-off and evidence gap -> research question -> controlled
+  experiment, before presenting any result.
+- Combined the full-data positional-encoding evidence into one ranking slide so
+  the 12-slide main deck still fits an approximately 15-minute defence.
+- Preserved the six backup slides, final thesis evidence values, speaker notes
+  and per-slide source blocks.
+- Rendered all 18 slides, visually reviewed them and passed the automated
+  PowerPoint overflow check.
+- Added a focused opening review deck,
+  `thesis/Yikai_Zhao_MSc_Dissertation_Defence_opening_v3.pptx`: the first
+  logical content slide uses three click-through build states (applications,
+  pain point, research aim), followed by a single controlled-experiment flow
+  slide. The five-slide review artifact passed render and overflow QA.
+- Added `thesis/Yikai_Zhao_MSc_Dissertation_Defence_opening_v4_monochrome.pptx`
+  after visual review: replaced the multicolour palette with black, white and
+  neutral gray; removed rounded callout panels and coloured category accents;
+  retained the same click-through narrative and experiment flow.
+
+### Next action
+
+- Review the revised opening and agree the final emphasis and wording before
+  polishing animations or producing a rehearsal script.
 
 ## 2026-08-13 Full dissertation audit and evidence check
 
@@ -1402,3 +1610,183 @@ Initial interpretation:
 
 - Full-page rendering was attempted but remains unavailable because
   LibreOffice/`soffice` is not installed. No final pagination claim is made.
+
+## 2026-10-26 SVHN continuation and fusion queue recovery
+
+- SVHN has 15 of 45 selected-checkpoint summaries. A seed-43 multiplicative PE
+  training process continues to advance through epochs; no second GPU sweep
+  was started.
+- Windows Task Scheduler marked the SVHN task `Ready` after an interactive
+  session ended, while its Python sweep process remained active. The launcher
+  now detects an existing sweep process, waits for it, and starts a new sweep
+  only if it disappears before all 45 summaries exist. This avoids duplicate
+  training while preserving `--skip-existing` recovery.
+- Restarted the fusion queue task, which waits for all 45 SVHN summaries before
+  launching its 15 CIFAR-10 runs. Its launcher now also detects an already
+  active fusion sweep before starting another one. At this check the formal
+  fusion suite has 0 of 15 summaries.
+
+## 2026-10-27 SVHN and fusion sweeps completed; comparison package generated
+
+- The SVHN core PE sweep completed all nine models × seeds 42--46 (45 runs)
+  under the fixed-split, selected-checkpoint-only protocol. The same nine
+  CIFAR-10 models were used as a cross-dataset ranking reference. Learnable PE
+  ranked first on SVHN (94.033 ± 0.526% test accuracy, 95% CI), shifted
+  multiplicative ranked second (93.143 ± 0.979%), and no PE ranked last
+  (70.241 ± 1.890%). The top six ranks matched CIFAR-10; row-only and
+  column-only swapped order. This is a two-dataset descriptive observation,
+  not a universal ranking claim.
+- The three new CIFAR-10 fusion ablation models × seeds 42--46 completed
+  (15 runs). Five historical axis+MLP fusion summaries and five learnable
+  single-branch summaries provide matched references. Mean selected-test
+  accuracies were 75.996% for axis+MLP, 76.180% for axis+direct,
+  77.822% for full-index+MLP, 77.462% for full-index+direct, and 78.602%
+  for single-branch learnable. The new full-index variants change both token
+  order and PE assignment; do not describe this as a pure ordering effect.
+- Added `generate_svhn_fusion_followup.py`. It checks run completeness,
+  selected-checkpoint protocol, shared optimisation fields, and common
+  backbone dimensions, then writes four 300-dpi PNG/PDF validation-epoch
+  figures plus test accuracy/loss 95% CI tables, within-dataset rank table,
+  paired seed differences, source CSVs and manifest under
+  `results/reports/svhn_fusion_followup_20261027/`. The figure colours were
+  visually inspected, and the axis+direct fusion colour was separated from
+  the learnable reference in `paper_plotting.py`.
+- Next: send the two accuracy figures and both selected-test tables to the
+  supervisors, with loss figures available if useful. Keep the fusion capacity
+  confound and fixed-split/n=5 limitations explicit. No thesis DOCX changes
+  or Git commit were made in this step.
+
+## 2026-10-30 Cross-dataset baseline and shift follow-up started
+
+- CIFAR-10 full-index row-/column-major 1D sinusoidal PE already has five
+  formal selected-checkpoint runs per model, so those results will be reused.
+- Started `ViT-CrossDataset-Baselines-20261030` as a sequential Windows task.
+  SVHN first runs `vit_row_major_sinusoidal_1d` and
+  `vit_col_major_sinusoidal_1d` on seeds 42--46 (10 runs) to test the
+  supervisor's unfolding baseline on digit images. CIFAR-100 then runs those
+  two models plus non-shifted `vit_additive_sinusoidal` and
+  `vit_multiplicative_sinusoidal` on seeds 42--46 (20 runs), so the existing
+  shifted results can be compared fairly. Both use split seed 42, 100 epochs,
+  batch 128, lr3e-4, weight decay0.05, val-accuracy early stopping and
+  selected-checkpoint-only test. New results are isolated in experiment-named
+  directories; no historical run was overwritten.
+- At launch, both new suites had 0 completed summaries, the SVHN run for
+  `vit_row_major_sinusoidal_1d`, seed 42 had entered epoch 1 on CUDA, and no
+  concurrent sweep was active. The scheduled task skips completed runs if
+  resumed after user login. The machine must stay awake for training.
+- After 30/30 summaries: audit per-run configs/checkpoints, generate updated
+  validation-epoch figures and selected-test mean ± 95% CI tables, then write
+  the supervisor email from observed results. No result conclusion is assumed
+  before completion.
+
+## 2026-10-30 Cross-dataset follow-up completed and audited
+
+- The SVHN full-index row-/column-major 1D sinusoidal sweep (seeds 42--46,
+  fixed split seed 42) completed 10/10 runs. The CIFAR-100 full-index
+  row-/column-major plus unshifted additive/multiplicative sweep with the same
+  seeds completed 20/20 runs. Both processes exited 0; the final task log
+  records completion at 06:49 local time. The new generator audited all 95
+  selected checkpoints in the combined comparison sets, shared optimisation
+  fields, backbone dimensions and selected-checkpoint-only testing.
+- SVHN selected-test accuracy, mean ± 95% CI: full-index row-major
+  93.798 ± 0.391%; full-index column-major 93.805 ± 0.294%; learnable
+  94.033 ± 0.526%. The paired column-minus-row difference is +0.006
+  percentage points (95% CI -0.234 to +0.246). Earlier single-axis `S(r)`
+  versus `S(c)` results are a different PE comparison, not evidence that
+  column-major unfolding is better for digit images.
+- CIFAR-100 selected-test accuracy, mean ± 95% CI: full-index row-major
+  46.864 ± 0.544%; column-major 47.720 ± 1.151%; unshifted additive
+  46.578 ± 0.960%; shifted additive 46.680 ± 1.060%; unshifted
+  multiplicative 48.314 ± 0.878%; shifted multiplicative
+  48.218 ± 1.150%; learnable 50.396 ± 0.420%. Paired shifted-minus-
+  unshifted effects are +0.102 pp for additive (95% CI -0.647 to +0.851)
+  and -0.096 pp for multiplicative (-0.899 to +0.707); neither establishes
+  a consistent accuracy advantage from shifting. Column-minus-row is
+  +0.856 pp (-0.309 to +2.021), also inconclusive with five seeds.
+- `generate_cross_dataset_baseline_followup.py` writes six visually checked
+  validation-epoch and selected-test table figures (PNG/PDF), per-seed and
+  summary CSVs, paired contrasts and an audit manifest under
+  `results/reports/cross_dataset_baselines_20261030/`. Its intervals are
+  five-seed t intervals; split seed is fixed, so they do not measure
+  across-split uncertainty. Fusion remains a CIFAR-10-only extension; do not
+  imply all methods have been run on every dataset.
+- Next: send the two accuracy curves and selected-test tables to the
+  supervisors, explaining the single-axis/full-index distinction and the
+  limited evidence for shifting on CIFAR-100. Decide thesis placement after
+  feedback; no thesis DOCX or historical result was changed here.
+
+## 2026-11-25 External PE follow-up launched
+
+- Fixed the scope at six models (row-/column-major full-index sinusoidal,
+  learnable, shifted multiplicative, shifted additive and radial), seeds
+  42--46 on DTD, EuroSAT RGB and PatchCamelyon. Fusion remains optional and
+  was not added to this matrix. Use the same 64 px / 8 px ViT grid and shared
+  optimisation protocol on all three; reuse historical CIFAR-10 and SVHN
+  only as separate 32 px reference comparisons.
+- Verified the official DTD and EuroSAT archives, exact membership counts
+  and disjoint splits. All six CUDA smokes passed for each (seed 42,
+  train/val/test 128/64/64). The PCam HDF5 and model signature tests passed
+  with a local fixture; real PCam smoke awaits its image archives. The
+  Zenodo mirror swaps validation/test filenames relative to the author's
+  original checksums; preparation assigns the roles by verified content.
+- Started the hidden, local sequential formal queue. It verifies existing
+  outputs and the data protocol before resuming, and produces reports as
+  complete dataset matrices become available. No Windows login task was
+  created, enabled or changed. Logs and the visually checked historical-only
+  PDF are under `results/reports/external_pe_20261125/`.
+
+- Same-day progress: DTD and EuroSAT RGB each passed the formal 30-run audit.
+  DTD's highest mean test accuracy was learnable PE (15.309%); on EuroSAT RGB,
+  shifted additive (90.811%) and shifted multiplicative (90.807%) were close
+  and both exceeded the three baselines in mean test accuracy (learnable
+  89.252%; full-index 1D baselines 88.533% and 88.581%). The DTD and EuroSAT
+  results are packaged in `external_pe_progress.pdf`, not the final PDF.
+- PCam was downloaded and mapped to original author checksums. The initial
+  preflight overinterpreted "balanced" as exactly 50:50. Verified original
+  label counts are train 131072/131072, validation 16391/16377 and test
+  16399/16369 (negative/positive). Validate these actual counts; do not
+  resample, resplit or modify labels. The fixed split passes the real-data
+  preflight. Restarted the local queue at 18:32 for PCam only; its first
+  CUDA smoke entered epoch 1. The runner includes already-complete DTD
+  and EuroSAT in the final consolidated PDF without retraining them.
+
+## 2026-11-26 PatchCamelyon seed 46 resumed
+
+- Audited 84/90 formal fits: DTD 30/30, EuroSAT 30/30, and PCam 24/30
+  (all six models for seeds 42--45). The old PCam process exited around
+  01:58 during epoch 4 of row-major seed 46 with status 1073807364 and
+  no training-level exception identifying the cause.
+- Restarted PCam only at 15:38. The new queue skipped all 24 completed
+  runs; row-major seed 46 re-entered training on CUDA. Its log is
+  `results/reports/external_pe_20261125/runner_20261126_153855.stdout.log`.
+  No login task was created and no completed run was overwritten.
+
+- Completed at 17:03 local time. Audited all 90 formal runs and selected
+  checkpoints (30/30 on each dataset), and visually verified all seven pages
+  of `results/reports/external_pe_20261125/external_pe_complete.pdf`.
+  On PCam, learnable PE had the highest mean test accuracy (81.731%) and
+  lowest mean test loss (0.4291). The three candidate PE variants were at
+  81.246--81.303%; none of their paired accuracy intervals against learnable
+  excluded zero. EuroSAT remains the clearest positive comparison for both
+  shifted variants (both about +1.56 percentage points versus learnable).
+
+## 2026-12-25 Project review and replication readiness
+
+- See [the project review](PROJECT_REVIEW_2026-12-25.md) for the research map,
+  two protocol cohorts, six-method paired test tables and refactoring priorities.
+  The early README and research-plan sections calling radial/squared PE untested
+  are historical: use the saved runs, not those early status labels. The default
+  low-data launcher does not describe the final four-model experiment.
+- Checked 430 runs in complete groups plus 17 partial coordinate-aligned runs.
+  Replaying the validation-accuracy rule reproduced all selected epochs; 181
+  top-level best_val_epoch fields differ because their definition can use F1.
+  Use selected_model.epoch. All 30 unit tests passed. No training or test-set
+  inference was performed.
+- Reloaded the six external PE variants (full-index row/column, learnable,
+  shifted additive/multiplicative and radial), PCam seeds 42–46, for validation
+  only. All 30 checkpoints reproduced saved accuracy and loss on 32,768 valid
+  samples (maximum absolute error zero). This checks metric reproducibility,
+  not label provenance or an independent reimplementation.
+- Next: confirm baseline indexing/CLS with Antonis, independently verify PCam
+  pairing before repeating it, and agree the dataset list. If both protocol
+  cohorts are retained, CIFAR-100 radial is the only missing five-seed cell.
